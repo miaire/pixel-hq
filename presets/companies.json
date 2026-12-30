@@ -1,0 +1,221 @@
+{
+  "software-studio": {
+    "id": "software-studio",
+    "title": "科技集团总部 (Tech Group)",
+    "bossTitle": "👑 董事长套房 (BOSS)",
+    "vpTitle": "🦺 哈基米包工头一号室 (VP)",
+    "warRoomTitle": "📊 集团与外包大屏",
+    "departments": [
+      {
+        "id": "product",
+        "name": "Product Center",
+        "roleZh": "产品主管",
+        "icon": "🧭",
+        "agent": "product-dept",
+        "tier": "pro"
+      },
+      {
+        "id": "architect",
+        "name": "Architecture Center",
+        "roleZh": "架构主管",
+        "icon": "🏛️",
+        "agent": "architect-dept",
+        "tier": "pro"
+      },
+      {
+        "id": "frontend",
+        "name": "Frontend Center",
+        "roleZh": "前端甲方",
+        "icon": "🖥️",
+        "agent": "frontend-dept",
+        "tier": "pro"
+      },
+      {
+        "id": "backend",
+        "name": "Backend Center",
+        "roleZh": "后端甲方",
+        "icon": "⚙️",
+        "agent": "backend-dept",
+        "tier": "pro"
+      },
+      {
+        "id": "design",
+        "name": "Design Center",
+        "roleZh": "设计主管",
+        "icon": "🎨",
+        "agent": "design-dept",
+        "tier": "flash"
+      },
+      {
+        "id": "qa",
+        "name": "QA Center",
+        "roleZh": "测试验货官",
+        "icon": "🧪",
+        "agent": "qa-dept",
+        "tier": "flash"
+      },
+      {
+        "id": "security",
+        "name": "Security Center",
+        "roleZh": "安全审计官",
+        "icon": "🛡️",
+        "agent": "security-dept",
+        "tier": "pro"
+      },
+      {
+        "id": "ops",
+        "name": "Ops & Release",
+        "roleZh": "运维发布官",
+        "icon": "🚀",
+        "agent": "ops-dept",
+        "tier": "flash"
+      }
+    ]
+  },
+  "game-studio": {
+    "id": "game-studio",
+    "title": "游戏集团大楼 (Game Group)",
+    "bossTitle": "👑 总制作人套房",
+    "vpTitle": "🦺 哈基米总包工头室 (VP)",
+    "warRoomTitle": "🎮 管线与外包大屏",
+    "departments": [
+      {
+        "id": "product",
+        "name": "System Design",
+        "roleZh": "系统主策",
+        "icon": "🗺️",
+        "agent": "product-dept",
+        "tier": "pro"
+      },
+      {
+        "id": "architect",
+        "name": "Engine Arch",
+        "roleZh": "引擎主程",
+        "icon": "🏛️",
+        "agent": "architect-dept",
+        "tier": "pro"
+      },
+      {
+        "id": "frontend",
+        "name": "Client & UI",
+        "roleZh": "客户端主管",
+        "icon": "🖥️",
+        "agent": "frontend-dept",
+        "tier": "pro"
+      },
+      {
+        "id": "backend",
+        "name": "Gameplay Core",
+        "roleZh": "玩法主程",
+        "icon": "⚙️",
+        "agent": "backend-dept",
+        "tier": "pro"
+      },
+      {
+        "id": "design",
+        "name": "Art Director",
+        "roleZh": "美术总监",
+        "icon": "🎨",
+        "agent": "design-dept",
+        "tier": "flash"
+      },
+      {
+        "id": "qa",
+        "name": "Playtest QA",
+        "roleZh": "体验验货官",
+        "icon": "🧪",
+        "agent": "qa-dept",
+        "tier": "flash"
+      },
+      {
+        "id": "security",
+        "name": "Anti-Cheat",
+        "roleZh": "反作弊审计",
+        "icon": "🛡️",
+        "agent": "security-dept",
+        "tier": "pro"
+      },
+      {
+        "id": "ops",
+        "name": "Steam & Ops",
+        "roleZh": "打包发行官",
+        "icon": "🚀",
+        "agent": "ops-dept",
+        "tier": "flash"
+      }
+    ]
+  },
+  "xianxia-sect": {
+    "id": "xianxia-sect",
+    "title": "修仙宗门通天塔 (Xianxia Tower)",
+    "bossTitle": "👑 掌门玉殿",
+    "vpTitle": "🦺 哈基米总管事殿 (VP)",
+    "warRoomTitle": "☯️ 宗门与散修大屏",
+    "departments": [
+      {
+        "id": "product",
+        "name": "Divination Hall",
+        "roleZh": "天机长老",
+        "icon": "🧭",
+        "agent": "product-dept",
+        "tier": "pro"
+      },
+      {
+        "id": "architect",
+        "name": "Formation Hall",
+        "roleZh": "阵法长老",
+        "icon": "🏛️",
+        "agent": "architect-dept",
+        "tier": "pro"
+      },
+      {
+        "id": "frontend",
+        "name": "Illusion Pavilion",
+        "roleZh": "幻境阁主",
+        "icon": "🖥️",
+        "agent": "frontend-dept",
+        "tier": "pro"
+      },
+      {
+        "id": "backend",
+        "name": "Artifact Forge",
+        "roleZh": "炼器堂主",
+        "icon": "⚙️",
+        "agent": "backend-dept",
+        "tier": "pro"
+      },
+      {
+        "id": "design",
+        "name": "Talisman Pavilion",
+        "roleZh": "丹青阁主",
+        "icon": "🎨",
+        "agent": "design-dept",
+        "tier": "flash"
+      },
+      {
+        "id": "qa",
+        "name": "Trial Arena",
+        "roleZh": "试剑验阵官",
+        "icon": "🧪",
+        "agent": "qa-dept",
+        "tier": "flash"
+      },
+      {
+        "id": "security",
+        "name": "Guardian Hall",
+        "roleZh": "执剑戒律官",
+        "icon": "🛡️",
+        "agent": "security-dept",
+        "tier": "pro"
+      },
+      {
+        "id": "ops",
+        "name": "Ascension Vault",
+        "roleZh": "藏经飞升官",
+        "icon": "🚀",
+        "agent": "ops-dept",
+        "tier": "flash"
+      }
+    ]
+  }
+}

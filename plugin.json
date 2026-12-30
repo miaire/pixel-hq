@@ -1,0 +1,29 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "pixel-hq",
+  "displayName": "Pixel HQ",
+  "version": "2.6.0",
+  "description": "Multi-project pixel skyscraper for Antigravity bot orchestration. Boss & Hajimi Foreman #1 run a lean core while ephemeral contractors do the heavy lifting.",
+  "logo": "assets/logo.png",
+  "suggestedPrompts": [
+    "包工头哈基米，立项新项目并外包给临时子 Agent 去干，验收完直接结账走人",
+    "打开像素摩天大楼，巡检各楼层在岗外包工和 8 大甲方主管的进度",
+    "汇总所有待审批总计划和待验收交付物到顶层审批箱"
+  ],
+  "author": {
+    "name": "miaire",
+    "url": "https://github.com/miaire/pixel-hq"
+  },
+  "homepage": "https://miaire.github.io/pixel-hq/",
+  "repository": "https://github.com/miaire/pixel-hq",
+  "license": "MIT",
+  "keywords": [
+    "orchestration",
+    "multi-agent",
+    "multi-project",
+    "contractors",
+    "pixel-art",
+    "office",
+    "mcp-app"
+  ]
+}

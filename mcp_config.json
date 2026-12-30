@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "office-hub": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/scripts/office-mcp-server.mjs",
+        "--data-dir",
+        "${PLUGIN_DATA}"
+      ]
+    }
+  }
+}

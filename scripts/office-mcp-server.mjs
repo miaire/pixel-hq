@@ -1,0 +1,1218 @@
+#!/usr/bin/env node
+/**
+ * Pixel Tower HQ MCP Server v1.1.0 (Foreman #1 & Ephemeral Contractor Edition)
+ * Zero-dependency Node.js ESM MCP + MCP Apps server.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PLUGIN_ROOT = path.resolve(__dirname, "..");
+
+const args = process.argv.slice(2);
+const dataDirIdx = args.indexOf("--data-dir");
+const DATA_DIR =
+  (dataDirIdx !== -1 && args[dataDirIdx + 1]) ||
+  process.env.PLUGIN_DATA ||
+  path.join(PLUGIN_ROOT, ".pixel-hq-data");
+const REGISTRY_PATH = path.join(DATA_DIR, "hq-registry.json");
+const PROJECTS_DIR = path.join(DATA_DIR, "projects");
+const OFFICE_HTML_PATH = path.join(PLUGIN_ROOT, "ui", "pixel-office.html");
+const PRESETS_PATH = path.join(PLUGIN_ROOT, "presets", "companies.json");
+const OFFICE_UI_URI = "ui://pixel-hq/office.html";
+
+function loadPresets() {
+  try { return JSON.parse(fs.readFileSync(PRESETS_PATH, "utf8")); } catch { return {}; }
+}
+function getPreset(presetId = "software-studio") {
+  const presets = loadPresets();
+  return presets[presetId] || presets["software-studio"];
+}
+
+function createProjectLedger(projectId, floor, title, objective, presetId = "software-studio") {
+  const now = new Date().toISOString();
+  const preset = getPreset(presetId);
+  return {
+    id: projectId,
+    floor,
+    title,
+    objective,
+    phase: "planning",
+    hasAlert: false,
+    masterPlan: null,
+    deliverySummary: null,
+    director: { name: `${floor}F 项目总监`, status: "planning", currentTask: `正在拆解「${title}」外包方案...`, progress: 20 },
+    departments: (preset?.departments || []).map((d) => ({
+      id: d.id, name: d.name, roleZh: d.roleZh, icon: d.icon, agent: d.agent, tier: d.tier,
+      status: "idle", progress: 0, toolCalls: 0, consecutiveErrors: 0,
+      currentTask: "待发包（甲方主管）", modifiedFiles: [], threads: [],
+      logs: [`[init] ${d.roleZh} 已接入 ${floor}F。`], updatedAt: now,
+    })),
+    contractors: [], // Ephemeral contractor pool for this floor!
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+function ensureRegistry() {
+  fs.mkdirSync(PROJECTS_DIR, { recursive: true });
+  if (!fs.existsSync(REGISTRY_PATH)) {
+    const now = new Date().toISOString();
+    const preset = getPreset("software-studio");
+    const reg = {
+      officeName: "Pixel Tower HQ",
+      version: "2.6.0",
+      presetId: "software-studio",
+      presetMeta: { title: preset.title, bossTitle: preset.bossTitle, vpTitle: preset.vpTitle, warRoomTitle: preset.warRoomTitle },
+      theme: "midnight-hq",
+      circuitBreakerThreshold: 3,
+      enableFileConflictLock: true,
+      fileLockTtlSeconds: 60,
+      defaultContractorMaxCalls: 20,
+      activeProjectId: null,
+      activeMeeting: null,
+      meetings: [],
+      stats: { totalHiredContractors: 0, totalDismissedContractors: 0 },
+      hajimiVp: {
+        name: "包工头一号 · 哈基米",
+        title: "二把手 / 荣誉二等兵兼外包总发包官",
+        status: "idle",
+        currentFloor: "PH",
+        currentTask: "在顶层二把手室喝咖啡吃小鱼干，随时发包外包工干活 🫡",
+        logs: ["[init] 包工头一号哈基米已上岗，外包劳务派遣池随时就绪！"],
+      },
+      projectIds: [],
+      threadBindings: {},
+      fileLocks: {},
+      telemetry: [],
+      updatedAt: now,
+    };
+    atomicWriteJson(REGISTRY_PATH, reg);
+    return reg;
+  }
+  return JSON.parse(fs.readFileSync(REGISTRY_PATH, "utf8"));
+}
+
+
+const STATE_LOCK_PATH = path.join(DATA_DIR, ".hq-state.lock");
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function withDataLock(fn) {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const deadline = Date.now() + 1500;
+  let fd = null;
+  while (fd === null) {
+    try {
+      fd = fs.openSync(STATE_LOCK_PATH, "wx");
+      fs.writeSync(fd, `${process.pid}:${Date.now()}\n`);
+    } catch (err) {
+      if (err && err.code === "EEXIST") {
+        try {
+          const stat = fs.statSync(STATE_LOCK_PATH);
+          if (Date.now() - stat.mtimeMs > 5000) {
+            fs.unlinkSync(STATE_LOCK_PATH);
+            continue;
+          }
+        } catch {}
+        if (Date.now() >= deadline) break;
+        sleepSync(15);
+      } else {
+        break;
+      }
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch {}
+      try { fs.unlinkSync(STATE_LOCK_PATH); } catch {}
+    }
+  }
+}
+
+function atomicWriteJson(filePath, data) {
+  withDataLock(() => {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), "utf8");
+    fs.renameSync(tmp, filePath);
+  });
+}
+
+function saveRegistry(reg) {
+  reg.updatedAt = new Date().toISOString();
+  fs.mkdirSync(PROJECTS_DIR, { recursive: true });
+  atomicWriteJson(REGISTRY_PATH, reg);
+  return reg;
+}
+function loadProject(pid) {
+  const p = path.join(PROJECTS_DIR, `${pid}.json`);
+  return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, "utf8")) : null;
+}
+function saveProject(proj) {
+  proj.updatedAt = new Date().toISOString();
+  fs.mkdirSync(PROJECTS_DIR, { recursive: true });
+  atomicWriteJson(path.join(PROJECTS_DIR, `${proj.id}.json`), proj);
+  return proj;
+}
+
+function buildSnapshot() {
+  const reg = ensureRegistry();
+  const projects = (reg.projectIds || []).map((id) => loadProject(id)).filter(Boolean);
+  const bossInbox = [];
+  let activeContractors = 0;
+  for (const p of projects) {
+    if (p.phase === "awaiting_plan_approval") bossInbox.push({ type: "plan_approval", projectId: p.id, floor: p.floor, title: p.title, summary: p.masterPlan?.summary || "" });
+    if (p.phase === "awaiting_acceptance") bossInbox.push({ type: "acceptance", projectId: p.id, floor: p.floor, title: p.title, summary: p.deliverySummary?.summary || "" });
+    for (const d of p.departments) {
+      if (d.status === "blocked") bossInbox.push({ type: "alert", projectId: p.id, floor: p.floor, title: `${p.title} · ${d.roleZh}`, summary: d.currentTask });
+    }
+    for (const c of p.contractors || []) {
+      if (c.status !== "dismissed") activeContractors++;
+      if (c.status === "over_budget") bossInbox.push({ type: "alert", projectId: p.id, floor: p.floor, title: `外包超预算 · ${c.label}`, summary: `${c.toolCalls}/${c.maxToolCalls} 步已中止` });
+    }
+  }
+  const managerProjectCounts = {};
+  let totalEstTokens = 0;
+  let totalEstCostUsd = 0;
+  const byProject = [];
+  for (const p of projects) {
+    if (p.phase !== "accepted") {
+      for (const d of p.departments || []) {
+        managerProjectCounts[d.id] = (managerProjectCounts[d.id] || 0) + 1;
+      }
+    }
+    let pTok = 0, pUsd = 0, pRollbacks = 0;
+    for (const c of p.contractors || []) {
+      const tok = c.estTokens || (c.toolCalls || 0) * 1800;
+      const usd = c.estCostUsd || Number(((c.toolCalls || 0) * 0.002).toFixed(4));
+      pTok += tok; pUsd += usd;
+      if (c.status === "rolled_back") pRollbacks++;
+    }
+    totalEstTokens += pTok;
+    totalEstCostUsd += pUsd;
+    byProject.push({ projectId: p.id, floor: p.floor, title: p.title, workspacePath: p.workspacePath || "(未绑定目录)", estTokens: pTok, estCostUsd: Number(pUsd.toFixed(4)), rollbacks: pRollbacks });
+  }
+  const finance = { totalEstTokens, totalEstCostUsd: Number(totalEstCostUsd.toFixed(4)), headcountSaved: reg.stats?.totalDismissedContractors || 0, byProject };
+  return { ...reg, activeContractors, managerProjectCounts, finance, projects, bossInbox };
+}
+
+function summarizeSnapshot(snap) {
+  const lines = [
+    `=== Pixel Tower HQ v2.6.0 (${snap.presetMeta?.title || snap.presetId}) ===`,
+    `Foreman #1 (${snap.hajimiVp.currentFloor}): [${snap.hajimiVp.status}] ${snap.hajimiVp.currentTask}`,
+    `Projects: ${snap.projects.length} | Active Contractors: ${snap.activeContractors} | Dismissed: ${snap.stats?.totalDismissedContractors || 0}`,
+  ];
+  for (const p of snap.projects) {
+    const cLive = (p.contractors || []).filter((c) => c.status !== "dismissed" && c.status !== "rolled_back").length;
+    lines.push(`- ${p.floor}F [${p.id}] ${p.title} — ${p.phase} (on-site contractors: ${cLive})`);
+  }
+  return lines.join("\n");
+}
+
+const DEPT_ENUM = ["product", "architect", "frontend", "backend", "design", "qa", "security", "ops"];
+
+const TOOLS = [
+  {
+    name: "open_pixel_office",
+    description: "Open Pixel Tower HQ interactive skyscraper view with Boss Penthouse, Hajimi Foreman #1 Suite, Multi-Project Floors, and Ephemeral Contractor Zones.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    _meta: {
+      ui: { resourceUri: OFFICE_UI_URI },
+      "com.google.antigravity/ui": {
+        entrypoints: [
+          { type: "aux_pane", title: "Pixel Tower HQ", tabKey: "resourceUri" },
+          { type: "global", title: "Pixel Tower HQ" },
+        ],
+      },
+    },
+  },
+  {
+    name: "open_pixelhq_file",
+    description: "Host-invoked custom file viewer for .pixelhq.json configuration files.",
+    inputSchema: { type: "object", properties: { file: { type: "object" } } },
+    _meta: {
+      ui: { resourceUri: OFFICE_UI_URI },
+      "com.google.antigravity/ui": { entrypoints: [{ type: "file", title: "Pixel Tower Config Viewer", extensions: [".pixelhq.json"] }] },
+    },
+  },
+  { name: "get_hq_state", description: "Return complete Pixel Tower HQ state including all projects, contractors, and Boss Inbox.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
+  {
+    name: "create_project",
+    description: "Create a new isolated project floor in Pixel Tower.",
+    inputSchema: { type: "object", required: ["title", "objective"], properties: { projectId: { type: "string" }, title: { type: "string" }, objective: { type: "string" }, workspacePath: { type: "string", description: "Optional real local folder / Git repo root bound to this project floor." } }, additionalProperties: false },
+  },
+  {
+    name: "switch_company_preset",
+    description: "Switch Pixel Tower company preset and visual theme.",
+    inputSchema: { type: "object", required: ["presetId"], properties: { presetId: { type: "string", enum: ["software-studio", "game-studio", "xianxia-sect"] }, theme: { type: "string", enum: ["midnight-hq", "warm-kairo", "xianxia-jade"] } }, additionalProperties: false },
+  },
+  {
+    name: "submit_master_plan",
+    description: "Submit a project floor's Master Plan into the Boss's Top-Floor Approval Inbox.",
+    inputSchema: {
+      type: "object", required: ["projectId", "summary", "assignments", "acceptanceCriteria"],
+      properties: {
+        projectId: { type: "string" }, summary: { type: "string" },
+        assignments: { type: "array", items: { type: "object", required: ["departmentId", "task"], properties: { departmentId: { type: "string", enum: DEPT_ENUM }, task: { type: "string" } } } },
+        acceptanceCriteria: { type: "array", items: { type: "string" } },
+      }, additionalProperties: false,
+    },
+  },
+  {
+    name: "review_master_plan",
+    description: "Boss approves or requests revisions on a project's Master Plan.",
+    inputSchema: { type: "object", required: ["projectId", "decision"], properties: { projectId: { type: "string" }, decision: { type: "string", enum: ["approved", "revision_requested"] }, feedback: { type: "string" } }, additionalProperties: false },
+  },
+  {
+    name: "hire_contractor",
+    description: "Hire an ephemeral hardhat contractor onto a project floor under a strict Work Order Contract (allowedPaths whitelist + maxToolCalls budget cap).",
+    inputSchema: {
+      type: "object",
+      required: ["projectId", "departmentId", "label", "task"],
+      properties: {
+        projectId: { type: "string" },
+        departmentId: { type: "string", enum: DEPT_ENUM },
+        contractorId: { type: "string" },
+        sessionId: { type: "string" },
+        label: { type: "string", description: "Short contractor tag (e.g. '外包前端#1', '散修阵师')." },
+        task: { type: "string" },
+        allowedPaths: { type: "array", items: { type: "string" }, description: "File/folder path whitelist enforced by PreToolUse hook." },
+        maxToolCalls: { type: "number", minimum: 1, maximum: 100 },
+        modelTier: { type: "string", enum: ["flash_lite", "flash", "pro"] },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "submit_contractor_work",
+    description: "Contractor submits finished deliverables for Hajimi Corps Client Lead inspection (escrow gate before dismissal).",
+    inputSchema: {
+      type: "object",
+      required: ["projectId", "contractorId", "summary"],
+      properties: {
+        projectId: { type: "string" },
+        contractorId: { type: "string" },
+        summary: { type: "string" },
+        modifiedFiles: { type: "array", items: { type: "string" } },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "inspect_and_dismiss_contractor",
+    description: "Hajimi Corps Client Lead or Foreman #1 inspects contractor work: 'ok' cashes out and dismisses the contractor (zero headcount left); 'rework' sends them back.",
+    inputSchema: {
+      type: "object",
+      required: ["projectId", "contractorId", "verdict"],
+      properties: {
+        projectId: { type: "string" },
+        contractorId: { type: "string" },
+        verdict: { type: "string", enum: ["ok", "rework"] },
+        feedback: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "rollback_contractor",
+    description: "Blackbox emergency rollback: revert a contractor's modified files back to their pre-hire Git checkpoint and terminate the contractor.",
+    inputSchema: {
+      type: "object",
+      required: ["projectId", "contractorId"],
+      properties: {
+        projectId: { type: "string" },
+        contractorId: { type: "string" },
+        reason: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "update_department_thread",
+    description: "Update a Client Lead's status, progress, log, and modified files.",
+    inputSchema: {
+      type: "object", required: ["projectId", "departmentId", "status", "currentTask"],
+      properties: {
+        projectId: { type: "string" }, departmentId: { type: "string", enum: DEPT_ENUM },
+        status: { type: "string", enum: ["idle", "planning", "thinking", "coding", "meeting", "reviewing", "blocked", "done"] },
+        currentTask: { type: "string" }, progress: { type: "number", minimum: 0, maximum: 100 },
+        log: { type: "string" }, modifiedFiles: { type: "array", items: { type: "string" } },
+      }, additionalProperties: false,
+    },
+  },
+  {
+    name: "submit_for_acceptance",
+    description: "Submit a project floor's verified deliverables to the Boss's Top-Floor Approval Inbox.",
+    inputSchema: { type: "object", required: ["projectId", "summary"], properties: { projectId: { type: "string" }, summary: { type: "string" }, highlights: { type: "array", items: { type: "string" } }, modifiedFiles: { type: "array", items: { type: "string" } } }, additionalProperties: false },
+  },
+  {
+    name: "sign_off_acceptance",
+    description: "Boss accepts final delivery (triggers fireworks & moves project to 1F Maintenance Server Room) or requests rework.",
+    inputSchema: { type: "object", required: ["projectId", "verdict"], properties: { projectId: { type: "string" }, verdict: { type: "string", enum: ["accepted", "rework"] }, notes: { type: "string" } }, additionalProperties: false },
+  },
+  {
+    name: "submit_daily_report",
+    description: "Submit a per-project Daily Report to the Top-Floor Conference Room with Carbon-Cat QA risk annotation.",
+    inputSchema: {
+      type: "object",
+      required: ["projectId", "completed", "tomorrowPlan"],
+      properties: {
+        projectId: { type: "string" },
+        date: { type: "string" },
+        author: { type: "string" },
+        completed: { type: "array", items: { type: "string" } },
+        inProgress: { type: "array", items: { type: "string" } },
+        tomorrowPlan: { type: "array", items: { type: "string" } },
+        blockers: { type: "array", items: { type: "string" } },
+        carbonQaNote: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "add_requirement",
+    description: "Add or update a requirement item in a project's Workbench Requirements Backlog & Gantt timeline.",
+    inputSchema: {
+      type: "object",
+      required: ["projectId", "title"],
+      properties: {
+        projectId: { type: "string" },
+        title: { type: "string" },
+        priority: { type: "string", enum: ["P0", "P1", "P2"] },
+        status: { type: "string", enum: ["backlog", "in_progress", "done", "rework"] },
+        owner: { type: "string" },
+        version: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "report_bug_hotfix",
+    description: "Log a production bug or maintenance hotfix ticket on a project (especially 1F Server Room projects).",
+    inputSchema: {
+      type: "object",
+      required: ["projectId", "title"],
+      properties: {
+        projectId: { type: "string" },
+        title: { type: "string" },
+        severity: { type: "string", enum: ["critical", "high", "medium", "low"] },
+        status: { type: "string", enum: ["open", "hotfixing", "fixed"] },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "move_to_maintenance",
+    description: "Move a shipped project into the 1F Maintenance Server Room as a live green-LED server rack.",
+    inputSchema: {
+      type: "object",
+      required: ["projectId"],
+      properties: {
+        projectId: { type: "string" },
+        version: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "submit_for_qa",
+    description: "Submit a completed requirement to the Independent QA Testing Department queue.",
+    inputSchema: {
+      type: "object",
+      required: ["projectId", "reqId", "title"],
+      properties: {
+        projectId: { type: "string" },
+        reqId: { type: "string" },
+        title: { type: "string" },
+        submittedBy: { type: "string" },
+        files: { type: "array", items: { type: "string" } },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "submit_qa_report",
+    description: "Independent QA Testing Department submits its 4-step SOP test report to Neon-Cat & Carbon-Cat.",
+    inputSchema: {
+      type: "object",
+      required: ["projectId", "qaItemId", "verdict", "summary"],
+      properties: {
+        projectId: { type: "string" },
+        qaItemId: { type: "string" },
+        verdict: { type: "string", enum: ["passed", "failed"] },
+        checks: { type: "object" },
+        summary: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "dual_cat_review_to_acceptance",
+    description: "Neon-Cat & Carbon-Cat review a QA-passed item and write it into the Boss Acceptance Checklist.",
+    inputSchema: {
+      type: "object",
+      required: ["projectId", "qaItemId", "decision"],
+      properties: {
+        projectId: { type: "string" },
+        qaItemId: { type: "string" },
+        decision: { type: "string", enum: ["approve_to_boss", "return_to_qa"] },
+        neonNote: { type: "string" },
+        carbonNote: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "sign_off_acceptance_item",
+    description: "Boss signs off a verified requirement in the Acceptance Checklist.",
+    inputSchema: {
+      type: "object",
+      required: ["projectId", "acceptanceId", "verdict"],
+      properties: {
+        projectId: { type: "string" },
+        acceptanceId: { type: "string" },
+        verdict: { type: "string", enum: ["accepted", "rework"] },
+        notes: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "submit_executive_review",
+    description: "Strategy Director posts a high-level Boss-perspective executive review defining strategic focus, north-star KPIs, and portfolio direction (no low-level details).",
+    inputSchema: {
+      type: "object",
+      required: ["headline", "bossFocusMetrics", "directive"],
+      properties: {
+        headline: { type: "string" },
+        bossFocusMetrics: { type: "array", items: { type: "string" } },
+        directive: { type: "string" },
+        portfolioCalls: { type: "array", items: { type: "string" } },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "publish_project_doc",
+    description: "2F Document Control Specialist writes, versions, and registers a project document into the Workbench Docs Archive.",
+    inputSchema: {
+      type: "object",
+      required: ["projectId", "title", "category"],
+      properties: {
+        projectId: { type: "string" },
+        title: { type: "string" },
+        category: { type: "string", enum: ["PRD", "API", "SOP", "Changelog", "Minutes", "Guide"] },
+        version: { type: "string" },
+        path: { type: "string" },
+        summary: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "convene_all_hands_meeting",
+    description: "Convene a custom-invite 3F meeting: pull any chosen attendees (Strategy Director, Project Leads, QA, Doc Control, Neon/Carbon) into the 3F Conference Room, discuss the Boss's goal/tasks, record Meeting Minutes, and optionally keep the meeting open until dismiss_meeting_and_dispatch.",
+    inputSchema: {
+      type: "object",
+      required: ["goal"],
+      properties: {
+        goal: { type: "string" },
+        projectId: { type: "string" },
+        attendees: { type: "array", items: { type: "string" } },
+        discussion: { type: "array", items: { type: "object" } },
+        conclusion: { type: "string" },
+        minutes: { type: "string" },
+        actionItems: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              departmentId: { type: "string" },
+              assignee: { type: "string" },
+              task: { type: "string" },
+            },
+          },
+        },
+        keepOpen: { type: "boolean" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "dismiss_meeting_and_dispatch",
+    description: "Conclude the active 3F meeting, archive Meeting Minutes to 2F Doc Control, send invited attendees back to their workstations, and dispatch each attendee's agreed action item so they start working immediately.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        meetingId: { type: "string" },
+        projectId: { type: "string" },
+        conclusion: { type: "string" },
+        minutes: { type: "string" },
+        archiveMinutes: { type: "boolean" },
+        actionItems: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["task"],
+            properties: {
+              departmentId: { type: "string" },
+              assignee: { type: "string" },
+              task: { type: "string" },
+            },
+          },
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "manage_department_roster",
+    description: "Hire a new Project Lead, dismiss an existing Project Lead, or update a lead's task on a project floor.",
+    inputSchema: {
+      type: "object",
+      required: ["projectId", "action"],
+      properties: {
+        projectId: { type: "string" },
+        action: { type: "string", enum: ["hire", "dismiss", "update_task"] },
+        departmentId: { type: "string" },
+        roleZh: { type: "string" },
+        icon: { type: "string" },
+        rig: { type: "string", enum: ["mac", "rtx5090"] },
+        task: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+];
+
+function handleToolCall(name, toolArgs = {}) {
+  const reg = ensureRegistry();
+  const now = new Date().toISOString();
+  const ts = now.slice(11, 19);
+
+  if (name === "open_pixel_office" || name === "get_hq_state" || name === "open_pixelhq_file") {
+    const snap = buildSnapshot();
+    return { content: [{ type: "text", text: summarizeSnapshot(snap) }], structuredContent: snap };
+  }
+
+  if (name === "switch_company_preset") {
+    const preset = getPreset(toolArgs.presetId);
+    reg.presetId = toolArgs.presetId;
+    reg.presetMeta = { title: preset.title, bossTitle: preset.bossTitle, vpTitle: preset.vpTitle, warRoomTitle: preset.warRoomTitle };
+    reg.theme = toolArgs.theme || (toolArgs.presetId === "xianxia-sect" ? "xianxia-jade" : toolArgs.presetId === "game-studio" ? "warm-kairo" : "midnight-hq");
+    saveRegistry(reg);
+    for (const pid of reg.projectIds || []) {
+      const p = loadProject(pid);
+      if (!p) continue;
+      for (const d of p.departments) {
+        const pd = preset.departments.find((x) => x.id === d.id);
+        if (pd) { d.name = pd.name; d.roleZh = pd.roleZh; d.icon = pd.icon; }
+      }
+      saveProject(p);
+    }
+    const snap = buildSnapshot();
+    return { content: [{ type: "text", text: `Switched Pixel Tower preset to ${reg.presetId}.` }], structuredContent: snap };
+  }
+
+  if (name === "create_project") {
+    const floor = (reg.projectIds || []).length + 1;
+    const pid = toolArgs.projectId || `proj-${floor}f-${Date.now().toString(36).slice(-4)}`;
+    const proj = createProjectLedger(pid, floor, toolArgs.title, toolArgs.objective, reg.presetId);
+    proj.workspacePath = toolArgs.workspacePath || "";
+    saveProject(proj);
+    reg.projectIds = [...(reg.projectIds || []), pid];
+    reg.activeProjectId = pid;
+    reg.hajimiVp.status = "planning";
+    reg.hajimiVp.currentFloor = `${floor}F`;
+    reg.hajimiVp.currentTask = `新立项 ${floor}F「${toolArgs.title}」，正规划外包工单！`;
+    reg.hajimiVp.logs.unshift(`[${ts}] 🏢 加盖 ${floor}F：${toolArgs.title}`);
+    saveRegistry(reg);
+    const snap = buildSnapshot();
+    return { content: [{ type: "text", text: `Created ${floor}F project ${pid}.\n\n${summarizeSnapshot(snap)}` }], structuredContent: snap };
+  }
+
+  if (name === "submit_executive_review") {
+    reg.executiveReviews = reg.executiveReviews || [];
+    const review = {
+      id: `EX-${String(reg.executiveReviews.length + 1).padStart(3, "0")}`,
+      date: now.slice(0, 10),
+      author: "战略总监",
+      headline: toolArgs.headline,
+      bossFocusMetrics: toolArgs.bossFocusMetrics || [],
+      directive: toolArgs.directive,
+      portfolioCalls: toolArgs.portfolioCalls || [],
+      createdAt: now,
+    };
+    reg.executiveReviews.unshift(review);
+    reg.executiveReviews = reg.executiveReviews.slice(0, 20);
+    saveRegistry(reg);
+    return { content: [{ type: "text", text: `Executive review ${review.id} posted: ${review.headline}` }], structuredContent: buildSnapshot() };
+  }
+
+  function applyMeetingActionItems(targetProj, actionItems, meetingId) {
+    const dispatched = [];
+    if (!Array.isArray(actionItems) || actionItems.length === 0) return dispatched;
+    for (const item of actionItems) {
+      if (!item || !item.task) continue;
+      const depId = item.departmentId || "";
+      if (depId === "neon") {
+        reg.hajimiVp.status = "coding";
+        reg.hajimiVp.currentTask = item.task;
+        reg.hajimiVp.logs.unshift(`[${ts}] 🏛️ 散会领命 (${meetingId})：${item.task}`);
+        dispatched.push(`氖喵: ${item.task}`);
+      } else if (depId === "carbon") {
+        if (reg.carbonQa) {
+          reg.carbonQa.status = "reviewing";
+          reg.carbonQa.currentTask = item.task;
+        }
+        dispatched.push(`碳喵: ${item.task}`);
+      } else if (targetProj && Array.isArray(targetProj.departments)) {
+        const dept = targetProj.departments.find((d) => d.id === depId || d.roleZh === item.assignee);
+        if (dept) {
+          dept.status = "working";
+          dept.currentTask = item.task;
+          dept.logs = dept.logs || [];
+          dept.logs.unshift(`[${ts}] 🏛️ 散会领命 (${meetingId})：${item.task}`);
+          dispatched.push(`${dept.roleZh}: ${item.task}`);
+        }
+      }
+    }
+    return dispatched;
+  }
+
+  if (name === "convene_all_hands_meeting") {
+    reg.meetings = reg.meetings || [];
+    const targetProj = toolArgs.projectId ? loadProject(toolArgs.projectId) : null;
+    const attendees = Array.isArray(toolArgs.attendees) && toolArgs.attendees.length > 0
+      ? toolArgs.attendees
+      : ["director", "product", "architect", "frontend", "backend", "qa", "neon", "carbon"];
+    const keepOpen = Boolean(toolArgs.keepOpen);
+    const meeting = {
+      id: `MTG-${String(reg.meetings.length + 1).padStart(3, "0")}`,
+      date: now.slice(0, 10),
+      goal: toolArgs.goal,
+      projectId: toolArgs.projectId || null,
+      attendees,
+      status: keepOpen ? "in_progress" : "concluded",
+      discussion: toolArgs.discussion || [
+        { speaker: "🧭 战略总监", view: `聚焦核心目标「${toolArgs.goal}」，先确认商业价值与 ROI，避免无效扩 scope。` },
+        { speaker: "🏛️ 架构主管", view: "建议拆分为 MVP 核心链路 + 可回滚配置，降低改造风险。" },
+        { speaker: "⚙️ 后端/前端主管", view: "接口与 UI 可并行发包给外包，关键路径控制在最短闭环。" },
+        { speaker: "🧪 测试 & 🛡️ 安全主管", view: "按双轨制分流：核心变更进 4 步专测，小修走快车道冒烟。" },
+      ],
+      conclusion: toolArgs.conclusion || `参会成员达成共识：围绕「${toolArgs.goal}」按角色拆解待办并立即推进。`,
+      minutes: toolArgs.minutes || `【氖喵 & 碳喵会议纪要】${now.slice(0, 10)} 召集 ${attendees.length} 人讨论「${toolArgs.goal}」，已形成共识决议与每人待办清单。`,
+      actionItems: toolArgs.actionItems || [],
+      createdAt: now,
+    };
+    reg.meetings.unshift(meeting);
+    reg.meetings = reg.meetings.slice(0, 30);
+    if (keepOpen) {
+      reg.activeMeeting = {
+        id: meeting.id,
+        projectId: meeting.projectId,
+        goal: meeting.goal,
+        attendees: meeting.attendees,
+        startedAt: now,
+      };
+    } else {
+      reg.activeMeeting = null;
+      const dispatched = applyMeetingActionItems(targetProj, meeting.actionItems, meeting.id);
+      if (targetProj) {
+        targetProj.docs = targetProj.docs || [];
+        targetProj.docs.unshift({
+          id: `DOC-${String(targetProj.docs.length + 1).padStart(3, "0")}`,
+          title: `会议纪要：${toolArgs.goal.slice(0, 18)}`,
+          category: "Minutes",
+          version: targetProj.version || "v1.0",
+          path: `docs/minutes-${meeting.id.toLowerCase()}.md`,
+          summary: meeting.minutes,
+          author: "氖喵 & 碳喵（文控归档）",
+          updatedAt: now.slice(0, 10),
+        });
+        saveProject(targetProj);
+      }
+      saveRegistry(reg);
+      return {
+        content: [{ type: "text", text: `Meeting ${meeting.id} concluded (${attendees.length} attendees, ${dispatched.length} tasks dispatched) for goal: ${meeting.goal}` }],
+        structuredContent: buildSnapshot(),
+      };
+    }
+    saveRegistry(reg);
+    return {
+      content: [{ type: "text", text: `Meeting ${meeting.id} convened in 3F Conference Room with ${attendees.length} attendees: ${attendees.join(", ")}.` }],
+      structuredContent: buildSnapshot(),
+    };
+  }
+
+  if (name === "dismiss_meeting_and_dispatch") {
+    reg.meetings = reg.meetings || [];
+    const mid = toolArgs.meetingId || reg.activeMeeting?.id || reg.meetings[0]?.id;
+    const meeting = reg.meetings.find((m) => m.id === mid) || null;
+    const pid = toolArgs.projectId || meeting?.projectId || reg.activeMeeting?.projectId || reg.activeProjectId;
+    const targetProj = pid ? loadProject(pid) : null;
+    if (meeting) {
+      meeting.status = "concluded";
+      if (toolArgs.conclusion) meeting.conclusion = toolArgs.conclusion;
+      if (toolArgs.minutes) meeting.minutes = toolArgs.minutes;
+      if (Array.isArray(toolArgs.actionItems) && toolArgs.actionItems.length > 0) {
+        meeting.actionItems = toolArgs.actionItems;
+      }
+      meeting.concludedAt = now;
+    }
+    const itemsToDispatch = toolArgs.actionItems || meeting?.actionItems || [];
+    const dispatched = applyMeetingActionItems(targetProj, itemsToDispatch, mid || "MTG");
+    const shouldArchive = toolArgs.archiveMinutes !== false;
+    if (targetProj) {
+      if (shouldArchive) {
+        const goalTitle = (meeting?.goal || "专项会议").slice(0, 18);
+        const minText = toolArgs.minutes || meeting?.minutes || `【氖喵 & 碳喵会议纪要】${now.slice(0, 10)} 散会并派发 ${dispatched.length} 项任务。`;
+        targetProj.docs = targetProj.docs || [];
+        targetProj.docs.unshift({
+          id: `DOC-${String(targetProj.docs.length + 1).padStart(3, "0")}`,
+          title: `会议纪要：${goalTitle}`,
+          category: "Minutes",
+          version: targetProj.version || "v1.0",
+          path: `docs/minutes-${(mid || "mtg").toLowerCase()}.md`,
+          summary: minText,
+          author: "氖喵 & 碳喵（文控归档）",
+          updatedAt: now.slice(0, 10),
+        });
+      }
+      saveProject(targetProj);
+    }
+    reg.activeMeeting = null;
+    saveRegistry(reg);
+    return {
+      content: [{ type: "text", text: `Meeting ${mid || "active"} dismissed! Minutes archived=${shouldArchive}, ${dispatched.length} attendees returned to workstations with new tasks.` }],
+      structuredContent: buildSnapshot(),
+    };
+  }
+
+  const proj = toolArgs.projectId ? loadProject(toolArgs.projectId) : null;
+  if (!proj) return { isError: true, content: [{ type: "text", text: `Project not found: ${toolArgs.projectId}` }] };
+
+  if (name === "submit_master_plan") {
+    proj.phase = "awaiting_plan_approval";
+    proj.masterPlan = { summary: toolArgs.summary, assignments: toolArgs.assignments || [], acceptanceCriteria: toolArgs.acceptanceCriteria || [], status: "awaiting_approval", submittedAt: now };
+    saveProject(proj);
+    reg.hajimiVp.status = "reviewing"; reg.hajimiVp.currentFloor = "PH";
+    reg.hajimiVp.currentTask = `${proj.floor}F 总计划已初审完毕，请老大在审批箱拍板！`;
+    saveRegistry(reg);
+    return { content: [{ type: "text", text: `Master Plan for ${proj.id} queued in Boss Inbox.` }], structuredContent: buildSnapshot() };
+  }
+
+  if (name === "review_master_plan") {
+    const approved = toolArgs.decision === "approved";
+    if (proj.masterPlan) proj.masterPlan.status = approved ? "approved" : "revision_requested";
+    proj.phase = approved ? "executing" : "planning";
+    saveProject(proj);
+    reg.hajimiVp.status = approved ? "coding" : "planning";
+    reg.hajimiVp.currentTask = approved ? `老大已批！包工头一号正往 ${proj.floor}F 派发外包工 🦺` : `正修订 ${proj.floor}F 总计划`;
+    saveRegistry(reg);
+    return { content: [{ type: "text", text: `Master Plan for ${proj.id}: ${toolArgs.decision}.` }], structuredContent: buildSnapshot() };
+  }
+
+  if (name === "hire_contractor") {
+    const cid = toolArgs.contractorId || `ext-${Date.now().toString(36).slice(-4)}`;
+    const contractor = {
+      id: cid,
+      departmentId: toolArgs.departmentId,
+      label: toolArgs.label,
+      task: toolArgs.task,
+      allowedPaths: toolArgs.allowedPaths || [],
+      maxToolCalls: toolArgs.maxToolCalls || reg.defaultContractorMaxCalls || 20,
+      modelTier: toolArgs.modelTier || "flash",
+      toolCalls: 0,
+      estTokens: 0,
+      estCostUsd: 0,
+      gitCheckpoint: (() => {
+        try {
+          const cwd = proj.workspacePath || process.cwd();
+          return execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd, encoding: "utf8", timeout: 2000 }).trim();
+        } catch { return "local-snap"; }
+      })(),
+      status: "working", // working | awaiting_inspection | over_budget | dismissed | rolled_back
+      summary: "",
+      modifiedFiles: [],
+      hiredAt: now,
+      updatedAt: now,
+      logs: [`[${ts}] 🦺 签发外包工单上岗：${toolArgs.task}（白名单: ${(toolArgs.allowedPaths?.length ? toolArgs.allowedPaths : ["不限"]).join(", ")}）`],
+    };
+    proj.contractors = proj.contractors || [];
+    proj.contractors.push(contractor);
+    const d = proj.departments.find((x) => x.id === toolArgs.departmentId);
+    if (d) {
+      d.status = "coding";
+      d.currentTask = `已发包给外包 [${toolArgs.label}]，坐等交活验货`;
+      d.logs.unshift(`[${ts}] 🦺 发包给 ${toolArgs.label}：${toolArgs.task}`);
+    }
+    saveProject(proj);
+    reg.stats = reg.stats || { totalHiredContractors: 0, totalDismissedContractors: 0 };
+    reg.stats.totalHiredContractors += 1;
+    if (toolArgs.sessionId) {
+      reg.threadBindings = reg.threadBindings || {};
+      reg.threadBindings[toolArgs.sessionId] = { projectId: proj.id, departmentId: toolArgs.departmentId, contractorId: cid };
+    }
+    reg.hajimiVp.currentTask = `已派外包 [${toolArgs.label}] 进驻 ${proj.floor}F 搬砖 🦺`;
+    saveRegistry(reg);
+    return { content: [{ type: "text", text: `Hired contractor ${cid} (${toolArgs.label}) on ${proj.floor}F.` }], structuredContent: buildSnapshot() };
+  }
+
+  if (name === "submit_contractor_work") {
+    const c = (proj.contractors || []).find((x) => x.id === toolArgs.contractorId);
+    if (!c) return { isError: true, content: [{ type: "text", text: `Contractor not found: ${toolArgs.contractorId}` }] };
+    c.status = "awaiting_inspection";
+    c.summary = toolArgs.summary;
+    c.modifiedFiles = Array.from(new Set([...(c.modifiedFiles || []), ...(toolArgs.modifiedFiles || [])]));
+    c.updatedAt = now;
+    c.logs.unshift(`[${ts}] 📦 外包交活，请甲方主管验货：${toolArgs.summary}`);
+    const d = proj.departments.find((x) => x.id === c.departmentId);
+    if (d) { d.status = "reviewing"; d.currentTask = `正在验货外包 [${c.label}] 的交付物...`; }
+    saveProject(proj);
+    return { content: [{ type: "text", text: `Contractor ${c.id} submitted work for inspection.` }], structuredContent: buildSnapshot() };
+  }
+
+  if (name === "inspect_and_dismiss_contractor") {
+    const c = (proj.contractors || []).find((x) => x.id === toolArgs.contractorId);
+    if (!c) return { isError: true, content: [{ type: "text", text: `Contractor not found: ${toolArgs.contractorId}` }] };
+    const ok = toolArgs.verdict === "ok";
+    const d = proj.departments.find((x) => x.id === c.departmentId);
+    if (ok) {
+      c.status = "dismissed";
+      c.dismissedAt = now;
+      c.logs.unshift(`[${ts}] 💸 验货 OK！结账走人，不占编制`);
+      if (d) {
+        d.modifiedFiles = Array.from(new Set([...(d.modifiedFiles || []), ...(c.modifiedFiles || [])]));
+        d.status = "done"; d.progress = 100;
+        d.currentTask = `外包 [${c.label}] 验货 OK 已结账走人`;
+        d.logs.unshift(`[${ts}] ✅ 验收通过并辞退外包 ${c.label}`);
+      }
+      reg.stats = reg.stats || { totalHiredContractors: 0, totalDismissedContractors: 0 };
+      reg.stats.totalDismissedContractors += 1;
+      // Clean up session bindings and any held fileLocks for dismissed contractor
+      for (const [sid, b] of Object.entries(reg.threadBindings || {})) {
+        if (b.contractorId === c.id) delete reg.threadBindings[sid];
+      }
+      for (const [fk, lock] of Object.entries(reg.fileLocks || {})) {
+        if (lock.contractorId === c.id) delete reg.fileLocks[fk];
+      }
+      reg.hajimiVp.currentTask = `💸 ${proj.floor}F 外包 [${c.label}] 验货 OK 已结账下班！`;
+      saveRegistry(reg);
+    } else {
+      c.status = "working";
+      c.logs.unshift(`[${ts}] 🔁 验货打回返工：${toolArgs.feedback || "请按规范修正"}`);
+      if (d) { d.status = "coding"; d.currentTask = `已将外包 [${c.label}] 打回返工`; }
+    }
+    c.updatedAt = now;
+    saveProject(proj);
+    return { content: [{ type: "text", text: `Contractor ${c.id} inspection verdict: ${toolArgs.verdict}.` }], structuredContent: buildSnapshot() };
+  }
+
+  if (name === "rollback_contractor") {
+    const c = (proj.contractors || []).find((x) => x.id === toolArgs.contractorId);
+    if (!c) return { isError: true, content: [{ type: "text", text: `Contractor not found: ${toolArgs.contractorId}` }] };
+    let gitMsg = "记录级回滚完成";
+    if (c.gitCheckpoint && c.gitCheckpoint !== "local-snap" && (c.modifiedFiles || []).length > 0) {
+      try {
+        const cwd = proj.workspacePath || process.cwd();
+        execFileSync("git", ["checkout", c.gitCheckpoint, "--", ...c.modifiedFiles], { cwd, encoding: "utf8", timeout: 4000 });
+        gitMsg = `Git 已回滚 ${c.modifiedFiles.length} 个文件至基线 ${c.gitCheckpoint}`;
+      } catch {
+        gitMsg = `已标记回滚（基线 ${c.gitCheckpoint}，请确认本地工作区状态）`;
+      }
+    }
+    c.status = "rolled_back";
+    c.rolledBackAt = now;
+    c.logs = c.logs || [];
+    c.logs.unshift(`[${ts}] ⏪ 黑匣子回滚：${toolArgs.reason || "验货未通过，一键撤回改动"} (${gitMsg})`);
+    for (const [sid, b] of Object.entries(reg.threadBindings || {})) {
+      if (b.contractorId === c.id) delete reg.threadBindings[sid];
+    }
+    for (const [fk, lock] of Object.entries(reg.fileLocks || {})) {
+      if (lock.contractorId === c.id) delete reg.fileLocks[fk];
+    }
+    reg.stats = reg.stats || { totalHiredContractors: 0, totalDismissedContractors: 0, totalRollbacks: 0 };
+    reg.stats.totalRollbacks = (reg.stats.totalRollbacks || 0) + 1;
+    reg.hajimiVp.currentTask = `⏪ 已对 ${proj.floor}F 外包 [${c.label}] 执行黑匣子一键回滚！`;
+    saveRegistry(reg);
+    saveProject(proj);
+    return { content: [{ type: "text", text: `Rolled back contractor ${c.id}: ${gitMsg}` }], structuredContent: buildSnapshot() };
+  }
+
+  if (name === "update_department_thread") {
+    const d = proj.departments.find((x) => x.id === toolArgs.departmentId);
+    if (!d) return { isError: true, content: [{ type: "text", text: `Unknown department: ${toolArgs.departmentId}` }] };
+    d.status = toolArgs.status; d.currentTask = toolArgs.currentTask;
+    if (typeof toolArgs.progress === "number") d.progress = Math.max(0, Math.min(100, Math.round(toolArgs.progress)));
+    if (Array.isArray(toolArgs.modifiedFiles)) d.modifiedFiles = Array.from(new Set([...(d.modifiedFiles || []), ...toolArgs.modifiedFiles]));
+    if (toolArgs.log) d.logs.unshift(`[${ts}] ${toolArgs.log}`);
+    saveProject(proj);
+    return { content: [{ type: "text", text: `Updated ${proj.floor}F ${d.roleZh}.` }], structuredContent: buildSnapshot() };
+  }
+
+  if (name === "submit_for_acceptance") {
+    proj.phase = "awaiting_acceptance";
+    proj.deliverySummary = { summary: toolArgs.summary, highlights: toolArgs.highlights || [], modifiedFiles: toolArgs.modifiedFiles || [], submittedAt: now };
+    saveProject(proj);
+    reg.hajimiVp.status = "reviewing"; reg.hajimiVp.currentFloor = "PH";
+    reg.hajimiVp.currentTask = `${proj.floor}F 外包全部结账完工，恭请老大终审验收！`;
+    saveRegistry(reg);
+    return { content: [{ type: "text", text: `Deliverables for ${proj.id} submitted to Boss Inbox.` }], structuredContent: buildSnapshot() };
+  }
+
+  if (name === "sign_off_acceptance") {
+    const ok = toolArgs.verdict === "accepted";
+    proj.phase = ok ? "accepted" : "executing";
+    proj.hasAlert = false;
+    for (const d of proj.departments) { d.status = ok ? "done" : "coding"; d.progress = ok ? 100 : 75; d.currentTask = ok ? "老大验收通过！放烟花 🎉" : "返工中"; }
+    saveProject(proj);
+    reg.hajimiVp.status = ok ? "done" : "planning";
+    reg.hajimiVp.currentTask = ok ? `🎉 ${proj.floor}F 验收通过！包工头一号带头放烟花！` : `收到！立刻重新发包返工`;
+    saveRegistry(reg);
+    return { content: [{ type: "text", text: `Boss verdict for ${proj.id}: ${toolArgs.verdict}.` }], structuredContent: buildSnapshot() };
+  }
+
+  if (name === "submit_daily_report") {
+    proj.dailyReports = proj.dailyReports || [];
+    const report = {
+      id: `dr-${Date.now().toString(36).slice(-4)}`,
+      date: toolArgs.date || now.slice(0, 10),
+      author: toolArgs.author || "项目经理",
+      completed: toolArgs.completed || [],
+      inProgress: toolArgs.inProgress || [],
+      tomorrowPlan: toolArgs.tomorrowPlan || [],
+      blockers: toolArgs.blockers || [],
+      carbonQaNote: toolArgs.carbonQaNote || "碳喵巡检：今日零越界、零回滚，算力消耗正常。",
+      bossStatus: "unread",
+      submittedAt: now,
+    };
+    proj.dailyReports.unshift(report);
+    saveProject(proj);
+    return { content: [{ type: "text", text: `Daily report submitted for ${proj.title} (${report.date}).` }], structuredContent: buildSnapshot() };
+  }
+
+  if (name === "add_requirement") {
+    proj.requirements = proj.requirements || [];
+    const req = {
+      id: `REQ-${String(proj.requirements.length + 1).padStart(3, "0")}`,
+      title: toolArgs.title,
+      priority: toolArgs.priority || "P1",
+      status: toolArgs.status || "backlog",
+      owner: toolArgs.owner || "产品经理",
+      version: toolArgs.version || proj.version || "v1.0",
+      createdAt: now.slice(0, 10),
+    };
+    proj.requirements.unshift(req);
+    saveProject(proj);
+    return { content: [{ type: "text", text: `Added requirement ${req.id} to ${proj.title}.` }], structuredContent: buildSnapshot() };
+  }
+
+  if (name === "report_bug_hotfix") {
+    proj.bugs = proj.bugs || [];
+    const bug = {
+      id: `BUG-${String(proj.bugs.length + 1).padStart(3, "0")}`,
+      title: toolArgs.title,
+      severity: toolArgs.severity || "high",
+      status: toolArgs.status || "open",
+      reportedAt: now.slice(0, 10),
+    };
+    proj.bugs.unshift(bug);
+    saveProject(proj);
+    return { content: [{ type: "text", text: `Logged bug ${bug.id} on ${proj.title}.` }], structuredContent: buildSnapshot() };
+  }
+
+  if (name === "move_to_maintenance") {
+    proj.phase = "maintenance";
+    proj.version = toolArgs.version || proj.version || "v1.0.0";
+    saveProject(proj);
+    return { content: [{ type: "text", text: `Moved ${proj.title} (${proj.version}) to 1F Maintenance Server Room.` }], structuredContent: buildSnapshot() };
+  }
+
+  if (name === "submit_for_qa") {
+    proj.qaQueue = proj.qaQueue || [];
+    const item = {
+      id: `QA-${String(proj.qaQueue.length + 1).padStart(3, "0")}`,
+      reqId: toolArgs.reqId,
+      title: toolArgs.title,
+      submittedBy: toolArgs.submittedBy || "研发主管",
+      files: toolArgs.files || [],
+      stage: "qa_testing", // qa_testing | dual_cat_review | in_boss_checklist | failed_returned | boss_accepted
+      checks: { unit: false, e2e: false, edgeSecurity: false, regression: false },
+      qaSummary: "",
+      neonNote: "",
+      carbonNote: "",
+      updatedAt: now,
+    };
+    proj.qaQueue.unshift(item);
+    saveProject(proj);
+    return { content: [{ type: "text", text: `Submitted ${item.reqId} (${item.id}) to Independent QA Testing Dept.` }], structuredContent: buildSnapshot() };
+  }
+
+  if (name === "submit_qa_report") {
+    const item = (proj.qaQueue || []).find((x) => x.id === toolArgs.qaItemId);
+    if (!item) return { isError: true, content: [{ type: "text", text: `QA item not found: ${toolArgs.qaItemId}` }] };
+    item.qaSummary = toolArgs.summary;
+    if (toolArgs.verdict === "passed") {
+      item.checks = { unit: true, e2e: true, edgeSecurity: true, regression: true, ...(toolArgs.checks || {}) };
+      item.stage = "dual_cat_review";
+    } else {
+      item.stage = "failed_returned";
+    }
+    item.updatedAt = now;
+    saveProject(proj);
+    return { content: [{ type: "text", text: `QA report (${toolArgs.verdict}) submitted for ${item.id} -> ${item.stage}.` }], structuredContent: buildSnapshot() };
+  }
+
+  if (name === "dual_cat_review_to_acceptance") {
+    const item = (proj.qaQueue || []).find((x) => x.id === toolArgs.qaItemId);
+    if (!item) return { isError: true, content: [{ type: "text", text: `QA item not found: ${toolArgs.qaItemId}` }] };
+    item.neonNote = toolArgs.neonNote || "氖喵复核：需求完整度与交付物核对 OK";
+    item.carbonNote = toolArgs.carbonNote || "碳喵复核：测试覆盖率与风控检查 OK";
+    if (toolArgs.decision === "approve_to_boss") {
+      item.stage = "in_boss_checklist";
+      proj.acceptanceChecklist = proj.acceptanceChecklist || [];
+      proj.acceptanceChecklist.unshift({
+        id: `ACC-${String(proj.acceptanceChecklist.length + 1).padStart(3, "0")}`,
+        qaItemId: item.id,
+        reqId: item.reqId,
+        title: item.title,
+        qaSummary: item.qaSummary,
+        neonNote: item.neonNote,
+        carbonNote: item.carbonNote,
+        status: "pending_boss",
+        addedAt: now.slice(0, 10),
+      });
+    } else {
+      item.stage = "qa_testing";
+    }
+    item.updatedAt = now;
+    saveProject(proj);
+    return { content: [{ type: "text", text: `Dual-cat review (${toolArgs.decision}) recorded for ${item.id}.` }], structuredContent: buildSnapshot() };
+  }
+
+  if (name === "sign_off_acceptance_item") {
+    const acc = (proj.acceptanceChecklist || []).find((x) => x.id === toolArgs.acceptanceId);
+    if (!acc) return { isError: true, content: [{ type: "text", text: `Acceptance item not found: ${toolArgs.acceptanceId}` }] };
+    acc.status = toolArgs.verdict === "accepted" ? "accepted" : "rework";
+    acc.bossNotes = toolArgs.notes || "";
+    const req = (proj.requirements || []).find((r) => r.id === acc.reqId);
+    if (req) req.status = toolArgs.verdict === "accepted" ? "done" : "rework";
+    saveProject(proj);
+    return { content: [{ type: "text", text: `Boss sign-off (${toolArgs.verdict}) saved for ${acc.id}.` }], structuredContent: buildSnapshot() };
+  }
+
+  if (name === "publish_project_doc") {
+    proj.docs = proj.docs || [];
+    const doc = {
+      id: `DOC-${String(proj.docs.length + 1).padStart(3, "0")}`,
+      title: toolArgs.title,
+      category: toolArgs.category || "Guide",
+      version: toolArgs.version || proj.version || "v1.0",
+      path: toolArgs.path || `docs/${toolArgs.category?.toLowerCase() || "doc"}-${proj.docs.length + 1}.md`,
+      summary: toolArgs.summary || "由 2F 文控专员统一整理归档",
+      author: "文控专员",
+      updatedAt: now.slice(0, 10),
+    };
+    proj.docs.unshift(doc);
+    saveProject(proj);
+    return { content: [{ type: "text", text: `Published document ${doc.id}: ${doc.title} (${doc.version})` }], structuredContent: buildSnapshot() };
+  }
+
+  if (name === "manage_department_roster") {
+    proj.departments = proj.departments || [];
+    if (toolArgs.action === "hire") {
+      const nid = toolArgs.departmentId || `lead-${Date.now().toString(36).slice(-4)}`;
+      const newLead = {
+        id: nid,
+        name: toolArgs.roleZh || "新主管",
+        roleZh: toolArgs.roleZh || "新主管",
+        icon: toolArgs.icon || "🧑‍💼",
+        agent: "project-director",
+        tier: "pro",
+        rig: toolArgs.rig || "mac",
+        status: "idle",
+        progress: 0,
+        toolCalls: 0,
+        consecutiveErrors: 0,
+        currentTask: toolArgs.task || "新入职待命中",
+        modifiedFiles: [],
+        threads: [],
+        logs: [`[${ts}] ➕ 新聘主管 ${toolArgs.roleZh || nid} 入职！`],
+        updatedAt: now,
+      };
+      proj.departments.push(newLead);
+      saveProject(proj);
+      return { content: [{ type: "text", text: `Hired new Project Lead ${newLead.roleZh} (${newLead.id}).` }], structuredContent: buildSnapshot() };
+    }
+    if (toolArgs.action === "dismiss") {
+      if (proj.departments.length <= 1) {
+        return { isError: true, content: [{ type: "text", text: "Cannot dismiss the last remaining Project Lead on a project floor." }] };
+      }
+      const before = proj.departments.length;
+      proj.departments = proj.departments.filter((d) => d.id !== toolArgs.departmentId);
+      if (proj.departments.length === before) {
+        return { isError: true, content: [{ type: "text", text: `Department not found: ${toolArgs.departmentId}` }] };
+      }
+      saveProject(proj);
+      return { content: [{ type: "text", text: `Dismissed Project Lead ${toolArgs.departmentId}.` }], structuredContent: buildSnapshot() };
+    }
+    if (toolArgs.action === "update_task") {
+      const d = proj.departments.find((x) => x.id === toolArgs.departmentId);
+      if (!d) return { isError: true, content: [{ type: "text", text: `Department not found: ${toolArgs.departmentId}` }] };
+      d.currentTask = toolArgs.task || d.currentTask;
+      d.status = "coding";
+      d.logs = d.logs || [];
+      d.logs.unshift(`[${ts}] 📋 任务调整：${d.currentTask}`);
+      saveProject(proj);
+      return { content: [{ type: "text", text: `Updated task for ${d.roleZh}.` }], structuredContent: buildSnapshot() };
+    }
+  }
+
+  return { isError: true, content: [{ type: "text", text: `Unknown tool: ${name}` }] };
+}
+
+function sendJson(obj) { process.stdout.write(JSON.stringify(obj) + "\n"); }
+function handleMessage(msg) {
+  if (!msg || typeof msg !== "object" || msg.id === undefined || msg.id === null) return;
+  const { id, method, params } = msg;
+  if (method === "initialize") {
+    sendJson({ jsonrpc: "2.0", id, result: { protocolVersion: "2024-11-05", capabilities: { tools: {}, resources: {}, extensions: { "io.modelcontextprotocol/ui": {}, "com.google.antigravity/ui": { entrypoints: ["aux_pane", "global", "file"], tabKeys: ["resourceUri"] } } }, serverInfo: { name: "pixel-hq-office-hub", version: "2.6.0" } } });
+    return;
+  }
+  if (method === "ping") { sendJson({ jsonrpc: "2.0", id, result: {} }); return; }
+  if (method === "tools/list") { sendJson({ jsonrpc: "2.0", id, result: { tools: TOOLS } }); return; }
+  if (method === "tools/call") { sendJson({ jsonrpc: "2.0", id, result: handleToolCall(params?.name, params?.arguments || {}) }); return; }
+  if (method === "resources/list") { sendJson({ jsonrpc: "2.0", id, result: { resources: [{ uri: OFFICE_UI_URI, name: "Pixel Tower HQ", description: "Interactive multi-project pixel skyscraper with ephemeral contractors", mimeType: "text/html;profile=mcp-app" }] } }); return; }
+  if (method === "resources/read") {
+    if (params?.uri === OFFICE_UI_URI) {
+      const html = fs.existsSync(OFFICE_HTML_PATH) ? fs.readFileSync(OFFICE_HTML_PATH, "utf8") : "<html><body><h1>UI missing</h1></body></html>";
+      sendJson({ jsonrpc: "2.0", id, result: { contents: [{ uri: OFFICE_UI_URI, mimeType: "text/html;profile=mcp-app", text: html }] } });
+      return;
+    }
+    sendJson({ jsonrpc: "2.0", id, error: { code: -32602, message: `Resource not found: ${params?.uri}` } });
+    return;
+  }
+  sendJson({ jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } });
+}
+
+let buffer = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buffer += chunk;
+  let nl;
+  while ((nl = buffer.indexOf("\n")) !== -1) {
+    const line = buffer.slice(0, nl).trim();
+    buffer = buffer.slice(nl + 1);
+    if (!line) continue;
+    try { handleMessage(JSON.parse(line)); } catch (err) { sendJson({ jsonrpc: "2.0", id: null, error: { code: -32700, message: `Parse error: ${err.message}` } }); }
+  }
+});

@@ -1,0 +1,13 @@
+name: Validate Pixel Tower HQ v1.1
+on: [push, pull_request]
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - run: |
+          node --check scripts/office-mcp-server.mjs
+          node --check scripts/hook-tracker.mjs
+          node -e "for (const f of ['plugin.json','mcp_config.json','hooks.json','presets/companies.json','sample.pixelhq.json']) JSON.parse(require('fs').readFileSync(f,'utf8'));"

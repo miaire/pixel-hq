@@ -1,0 +1,10 @@
+{
+  "officeName": "Pixel Tower HQ",
+  "version": "2.6.0",
+  "presetId": "software-studio",
+  "theme": "midnight-hq",
+  "circuitBreakerThreshold": 3,
+  "enableFileConflictLock": true,
+  "defaultContractorMaxCalls": 20,
+  "fileLockTtlSeconds": 60
+}
