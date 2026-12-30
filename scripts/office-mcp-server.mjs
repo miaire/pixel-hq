@@ -301,6 +301,7 @@ function readConversationTelemetry(conversationId) {
     let totalOutputTokens = 0;
     let stepCount = 0;
     let lastStatus = "";
+    let lastEntry = null;
     let latestReply = "";
     const thinkingSteps = [];
     const recentTools = [];
@@ -309,6 +310,7 @@ function readConversationTelemetry(conversationId) {
       if (!line.trim()) continue;
       let entry;
       try { entry = JSON.parse(line); } catch { continue; }
+      lastEntry = entry;
       if (typeof entry.step_index === "number" && entry.step_index + 1 > stepCount) {
         stepCount = entry.step_index + 1;
       }
@@ -339,12 +341,22 @@ function readConversationTelemetry(conversationId) {
         }
       }
       if (entry.source === "MODEL" && entry.type === "PLANNER_RESPONSE" && typeof entry.content === "string" && entry.content.trim()) {
-        latestReply = entry.content.trim().slice(0, 1400);
+        latestReply = entry.content.trim().slice(0, 6000);
       }
     }
 
     const ageMs = Date.now() - stat.mtimeMs;
-    const isRecentlyActive = ageMs < 15000 || (lastStatus && lastStatus !== "DONE");
+    const lastHasToolCalls = Array.isArray(lastEntry?.tool_calls) && lastEntry.tool_calls.length > 0;
+    const isCompleted = Boolean(
+      lastEntry &&
+      lastEntry.source === "MODEL" &&
+      lastEntry.type === "PLANNER_RESPONSE" &&
+      lastEntry.status === "DONE" &&
+      !lastHasToolCalls &&
+      typeof lastEntry.content === "string" &&
+      lastEntry.content.trim().length > 0
+    );
+    const isRecentlyActive = !isCompleted && (lastEntry?.status === "RUNNING" || ageMs < 90000);
     return {
       conversationId,
       model: model || null,
@@ -354,6 +366,7 @@ function readConversationTelemetry(conversationId) {
       thinkingSteps: thinkingSteps.slice(0, 8),
       recentTools: recentTools.slice(0, 10),
       latestReply,
+      isCompleted,
       isRecentlyActive,
       updatedAt: new Date(stat.mtimeMs).toISOString(),
     };
@@ -367,13 +380,29 @@ function enrichActorWithConversation(actorObj) {
   const tel = readConversationTelemetry(actorObj.conversationId);
   if (!tel) return actorObj;
   const copy = { ...actorObj, liveTelemetry: tel };
-  const liveRunning = actorObj.runState === "RUN_STATE_RUNNING" || tel.isRecentlyActive;
+  const actorUpdatedMs = actorObj.updatedAt ? Date.parse(actorObj.updatedAt) : 0;
+  const telUpdatedMs = tel.updatedAt ? Date.parse(tel.updatedAt) : 0;
+  const explicitlyFinished =
+    ["done", "idle", "awaiting_inspection", "blocked"].includes(actorObj.status) &&
+    (actorUpdatedMs >= telUpdatedMs - 5000 || !tel.isRecentlyActive || tel.isCompleted);
+  const verifiedRunning = hasConversationServiceEnv() && actorObj.runState === "RUN_STATE_RUNNING" && !tel.isCompleted;
+  const liveRunning = !explicitlyFinished && !tel.isCompleted && (verifiedRunning || tel.isRecentlyActive);
+
   if (liveRunning) {
+    copy.runState = "RUN_STATE_RUNNING";
     const latestToolName = tel.recentTools[0]?.name || "";
     copy.status = /edit|write|patch/i.test(latestToolName) ? "coding" : "thinking";
     if (latestToolName) copy.currentTask = `${latestToolName} 执行中...`;
-  } else if (actorObj.runState === "RUN_STATE_IDLE" && tel.latestReply && (copy.status === "thinking" || copy.status === "working" || copy.status === "coding")) {
-    copy.status = "done";
+  } else {
+    copy.runState = "RUN_STATE_IDLE";
+    if (copy.status === "thinking" || copy.status === "working" || copy.status === "coding") {
+      if (tel.latestReply || tel.isCompleted || !tel.isRecentlyActive) {
+        copy.status = "done";
+        if (/执行中\.\.\.$/.test(copy.currentTask || "")) {
+          copy.currentTask = "✅ 独立对话已完成";
+        }
+      }
+    }
   }
   return copy;
 }
@@ -523,12 +552,31 @@ function buildSnapshot() {
       }
     }
   }
+  const directorSnap = enrichActorWithConversation(reg.director);
+  const enrichedExecutiveReviews = (reg.executiveReviews || []).map((r, idx) => {
+    const fullReport = r.fullReport || (idx === 0 && directorSnap?.liveTelemetry?.latestReply ? directorSnap.liveTelemetry.latestReply : "");
+    return { ...r, fullReport };
+  });
+  for (const r of enrichedExecutiveReviews) {
+    if (r.bossStatus === "unread") {
+      bossInbox.unshift({
+        type: "executive_report",
+        reviewId: r.id,
+        projectId: r.projectId || reg.activeProjectId || null,
+        title: `🧭 战略总监最终报告 · ${r.id}`,
+        headline: r.headline,
+        summary: r.directive,
+        routedTo: r.routedTo || "pending",
+      });
+    }
+  }
   return {
     ...reg,
+    executiveReviews: enrichedExecutiveReviews,
     workflowRuns: enrichedRuns,
     hajimiVp: enrichActorWithConversation(reg.hajimiVp),
     carbonQa: enrichActorWithConversation(reg.carbonQa),
-    director: enrichActorWithConversation(reg.director),
+    director: directorSnap,
     docControl: enrichActorWithConversation(reg.docControl),
     conversationServiceAvailable: hasConversationServiceEnv(),
     activeContractors,
@@ -846,15 +894,32 @@ const TOOLS = [
   },
   {
     name: "submit_executive_review",
-    description: "Strategy Director posts a high-level Boss-perspective executive review defining strategic focus, north-star KPIs, and portfolio direction (no low-level details).",
+    description: "Strategy Director posts a high-level Boss-perspective executive review defining strategic focus, north-star KPIs, and portfolio direction (delivers to Boss Inbox and unlocks Director head routing options).",
     inputSchema: {
       type: "object",
       required: ["headline", "bossFocusMetrics", "directive"],
       properties: {
+        projectId: { type: "string" },
         headline: { type: "string" },
         bossFocusMetrics: { type: "array", items: { type: "string" } },
         directive: { type: "string" },
         portfolioCalls: { type: "array", items: { type: "string" } },
+        fullReport: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "review_executive_report",
+    description: "Deliver a Strategy Director executive report to the Boss Approval Inbox, mark it as read/approved by Boss, or record forwarding to a Project Lead.",
+    inputSchema: {
+      type: "object",
+      required: ["action"],
+      properties: {
+        reviewId: { type: "string" },
+        action: { type: "string", enum: ["deliver_to_boss", "mark_read", "forward_to_lead"] },
+        routedTo: { type: "string" },
+        bossNotes: { type: "string" },
       },
       additionalProperties: false,
     },
@@ -1396,6 +1461,8 @@ async function handleCompleteWorkflowTask(toolArgs = {}) {
     const resolved = resolveActorTarget(reg, task.actor, run.projectId);
     if (resolved) {
       resolved.target.status = toolArgs.outcome === "succeeded" ? "done" : "blocked";
+      resolved.target.runState = "RUN_STATE_IDLE";
+      resolved.target.updatedAt = now;
       resolved.target.currentTask = `${toolArgs.outcome === "succeeded" ? "✅" : "❌"} [${run.id}/${task.id}] ${task.title.slice(0, 14)}`;
       resolved.target.logs = resolved.target.logs || [];
       resolved.target.logs.unshift(`[${ts}] ${toolArgs.outcome === "succeeded" ? "✅ 交活" : "❌ 失败"} [${run.id}/${task.id}]：${task.deliverable.slice(0, 80)}`);
@@ -1623,6 +1690,13 @@ async function handleSyncConversations() {
         updates.push({ ...item, runState: r.data.state.runState, summary: r.data.state.summary || "" });
       }
     }
+  } else {
+    for (const item of convMap) {
+      const tel = readConversationTelemetry(item.conversationId);
+      if (tel && (tel.isCompleted || !tel.isRecentlyActive)) {
+        updates.push({ ...item, runState: "RUN_STATE_IDLE", summary: "" });
+      }
+    }
   }
 
   const snap = withDataLock(() => {
@@ -1633,6 +1707,9 @@ async function handleSyncConversations() {
         const resolved = resolveActorTarget(reg, u.actor, u.projectId);
         if (!resolved) continue;
         resolved.target.runState = u.runState;
+        if (u.runState === "RUN_STATE_IDLE" && ["thinking", "working", "coding"].includes(resolved.target.status)) {
+          resolved.target.status = "done";
+        }
         if (!resolved.isGlobal && resolved.proj) dirtyProjects.set(resolved.proj.id, resolved.proj);
       }
       for (const p of dirtyProjects.values()) saveProject(p);
@@ -1704,27 +1781,80 @@ function handleToolCallLocked(name, toolArgs = {}) {
     const review = {
       id: `EX-${String(reg.executiveReviews.length + 1).padStart(3, "0")}`,
       date: now.slice(0, 10),
+      projectId: toolArgs.projectId || reg.activeProjectId || null,
       author: "战略总监",
       headline: toolArgs.headline,
       bossFocusMetrics: toolArgs.bossFocusMetrics || [],
       directive: toolArgs.directive,
       portfolioCalls: toolArgs.portfolioCalls || [],
+      fullReport: toolArgs.fullReport || "",
+      bossStatus: "unread",
+      routedTo: "pending",
       createdAt: now,
     };
     reg.executiveReviews.unshift(review);
     reg.executiveReviews = reg.executiveReviews.slice(0, 20);
     if (reg.director) {
-      reg.director.status = "planning";
+      reg.director.status = "done";
+      reg.director.runState = "RUN_STATE_IDLE";
       reg.director.brief = toolArgs.directive;
-      reg.director.currentTask = String(toolArgs.headline || toolArgs.directive).slice(0, 18);
+      reg.director.currentTask = `✅ 报告 ${review.id} 已出炉`;
+      reg.director.latestReviewId = review.id;
+      reg.director.updatedAt = now;
       if (Array.isArray(toolArgs.bossFocusMetrics) && toolArgs.bossFocusMetrics.length > 0) {
         reg.director.bossFocus = toolArgs.bossFocusMetrics;
       }
       reg.director.logs = reg.director.logs || [];
-      reg.director.logs.unshift(`[${ts}] 🧭 战略批示 (${review.id})：${toolArgs.directive}`);
+      reg.director.logs.unshift(`[${ts}] 🧭 战略简报 (${review.id}) 已提交并送达老大审批箱：${toolArgs.headline}`);
     }
     saveRegistry(reg);
-    return { content: [{ type: "text", text: `Executive review ${review.id} posted: ${review.headline}` }], structuredContent: buildSnapshot() };
+    return { content: [{ type: "text", text: `Executive review ${review.id} posted & delivered to Boss Inbox: ${review.headline}` }], structuredContent: buildSnapshot() };
+  }
+
+  if (name === "review_executive_report") {
+    reg.executiveReviews = reg.executiveReviews || [];
+    const rev = toolArgs.reviewId
+      ? reg.executiveReviews.find((x) => x.id === toolArgs.reviewId)
+      : reg.executiveReviews[0];
+    if (!rev) return { isError: true, content: [{ type: "text", text: `Executive review not found: ${toolArgs.reviewId || "(latest)"}` }] };
+    if (toolArgs.action === "deliver_to_boss") {
+      rev.bossStatus = "unread";
+      rev.routedTo = "boss";
+      rev.deliveredAt = now;
+      if (reg.director) {
+        reg.director.status = "done";
+        reg.director.runState = "RUN_STATE_IDLE";
+        reg.director.currentTask = `👑 ${rev.id} 已呈报老大`;
+        reg.director.logs = reg.director.logs || [];
+        reg.director.logs.unshift(`[${ts}] 👑 总监报告 (${rev.id}) 已正式汇报至老大审批箱`);
+        reg.director.updatedAt = now;
+      }
+    } else if (toolArgs.action === "mark_read") {
+      rev.bossStatus = "read";
+      rev.readAt = now;
+      if (toolArgs.bossNotes) rev.bossNotes = toolArgs.bossNotes;
+      if (reg.director) {
+        reg.director.status = "done";
+        reg.director.runState = "RUN_STATE_IDLE";
+        reg.director.currentTask = `✅ 老大已阅 (${rev.id})`;
+        reg.director.logs = reg.director.logs || [];
+        reg.director.logs.unshift(`[${ts}] ✅ 老大已阅批示 (${rev.id})${toolArgs.bossNotes ? `：${toolArgs.bossNotes}` : ""}`);
+        reg.director.updatedAt = now;
+      }
+    } else if (toolArgs.action === "forward_to_lead") {
+      rev.routedTo = toolArgs.routedTo || "lead";
+      rev.forwardedAt = now;
+      if (reg.director) {
+        reg.director.status = "done";
+        reg.director.runState = "RUN_STATE_IDLE";
+        reg.director.currentTask = `🔀 已转交 ${rev.routedTo}`;
+        reg.director.logs = reg.director.logs || [];
+        reg.director.logs.unshift(`[${ts}] 🔀 总监报告 (${rev.id}) 已转交项目主管 (${rev.routedTo})`);
+        reg.director.updatedAt = now;
+      }
+    }
+    saveRegistry(reg);
+    return { content: [{ type: "text", text: `Executive report ${rev.id} updated (${toolArgs.action}).` }], structuredContent: buildSnapshot() };
   }
 
   function applyMeetingActionItems(targetProj, actionItems, meetingId) {
@@ -1974,6 +2104,9 @@ function handleToolCallLocked(name, toolArgs = {}) {
     const recordOnTarget = (target, label) => {
       target.status = toolArgs.status;
       if (toolArgs.currentTask) target.currentTask = toolArgs.currentTask;
+      if (phase === "complete" || ["done", "idle", "blocked", "awaiting_inspection"].includes(toolArgs.status)) {
+        target.runState = "RUN_STATE_IDLE";
+      }
       target.thoughts = target.thoughts || [];
       target.thoughts.unshift(entry);
       target.thoughts = target.thoughts.slice(0, 30);
@@ -2104,6 +2237,7 @@ function handleToolCallLocked(name, toolArgs = {}) {
     const c = (proj.contractors || []).find((x) => x.id === toolArgs.contractorId);
     if (!c) return { isError: true, content: [{ type: "text", text: `Contractor not found: ${toolArgs.contractorId}` }] };
     c.status = "awaiting_inspection";
+    c.runState = "RUN_STATE_IDLE";
     c.summary = toolArgs.summary;
     c.modifiedFiles = Array.from(new Set([...(c.modifiedFiles || []), ...(toolArgs.modifiedFiles || [])]));
     c.updatedAt = now;
@@ -2366,7 +2500,9 @@ function handleToolCallLocked(name, toolArgs = {}) {
     };
     proj.docs.unshift(doc);
     if (reg.docControl) {
-      reg.docControl.status = "coding";
+      reg.docControl.status = "done";
+      reg.docControl.runState = "RUN_STATE_IDLE";
+      reg.docControl.updatedAt = now;
       reg.docControl.currentTask = `已归档《${doc.title.slice(0, 14)}》`;
       reg.docControl.logs = reg.docControl.logs || [];
       reg.docControl.logs.unshift(`[${ts}] 🗂️ 归档 ${proj.title}《${doc.title}》(${doc.version})`);

@@ -101,6 +101,9 @@ try {
     { jsonrpc: "2.0", id: 25, method: "tools/call", params: { name: "bind_actor_conversation", arguments: { actor: "director", projectId: "proj-alpha", conversationId: "conv-dir-001", model: "pro", task: "诊断核心架构缺陷" } } },
     { jsonrpc: "2.0", id: 26, method: "tools/call", params: { name: "handoff_role_task", arguments: { projectId: "proj-alpha", fromActor: "director", toActor: "lead-ai", task: "按总监结论输出架构改造方案", handoffContext: "模块解耦+幂等保护", model: "pro" } } },
     { jsonrpc: "2.0", id: 27, method: "tools/call", params: { name: "sync_agent_conversations", arguments: {} } },
+    { jsonrpc: "2.0", id: 280, method: "tools/call", params: { name: "submit_executive_review", arguments: { projectId: "proj-alpha", headline: "Alpha 架构收敛简报", bossFocusMetrics: ["闭环率"], directive: "优先解耦核心域", portfolioCalls: ["proj-alpha -> 聚焦"] } } },
+    { jsonrpc: "2.0", id: 281, method: "tools/call", params: { name: "review_executive_report", arguments: { action: "deliver_to_boss", routedTo: "boss" } } },
+    { jsonrpc: "2.0", id: 282, method: "tools/call", params: { name: "review_executive_report", arguments: { action: "mark_read", bossNotes: "同意推进" } } },
   ]);
   assert.equal(reviewReplies[0].result.structuredContent.projects[0].dailyReports[0].bossStatus, "read");
   assert.equal(reviewReplies[1].result.structuredContent.projects[0].workspacePath, "D:\\Projects\\Alpha-V2");
@@ -114,6 +117,11 @@ try {
   assert.equal(reviewReplies[6].result.structuredContent.handoffs[0].fromActor, "director");
   assert.equal(reviewReplies[6].result.structuredContent.handoffs[0].toActor, "lead-ai");
   assert.equal(reviewReplies[7].result.isError, undefined, "sync_agent_conversations must succeed");
+  assert.equal(reviewReplies[8].result.structuredContent.director.status, "done", "submit_executive_review must mark director done");
+  assert.equal(reviewReplies[8].result.structuredContent.director.runState, "RUN_STATE_IDLE", "submit_executive_review must clear director runState");
+  assert.ok(reviewReplies[8].result.structuredContent.bossInbox.some((x) => x.type === "executive_report"), "submit_executive_review must surface report in bossInbox");
+  assert.equal(reviewReplies[9].result.structuredContent.executiveReviews[0].routedTo, "boss");
+  assert.equal(reviewReplies[10].result.structuredContent.executiveReviews[0].bossStatus, "read");
   // Orca-style Workflow DAG tests (parallel fan-out, ask/reply, Boss Decision Gate, cycle check)
   const wfReplies = runMcpSequence([
     { jsonrpc: "2.0", id: 30, method: "tools/call", params: { name: "create_workflow_run", arguments: {

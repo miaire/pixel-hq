@@ -261,6 +261,25 @@
   </div>
 </div>
 
+<!-- Executive Final Report Modal (呈报老大 · 战略总监完整报告) -->
+<div class="modal-backdrop" id="execReportModal" style="z-index:84;">
+  <div class="wb-modal" style="max-width:780px;border-color:#facc15;">
+    <div class="wb-head">
+      <div class="wb-title" id="erTitle" style="color:#facc15;">👑 战略总监最终报告（呈报老大）</div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <span class="tag tag-orange" id="erBadge">📬 待老大阅览</span>
+        <button id="erCloseBtn" class="danger">✖ 关闭</button>
+      </div>
+    </div>
+    <div class="wb-body" id="erBody" style="max-height:72vh;overflow-y:auto;"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;padding:10px 14px;border-top:1px solid #334155;background:#0f172a;">
+      <button id="erMarkReadBtn" class="success">✅ 老大已阅并采纳</button>
+      <button id="erForwardBtn" class="primary">🔀 转给项目主管落地</button>
+      <button id="erWorkflowBtn" class="gold-btn">⚡ 按报告启动多角色编排</button>
+    </div>
+  </div>
+</div>
+
 <!-- Role-to-Role Handoff Modal (跨角色独立对话流转) -->
 <div class="modal-backdrop" id="handoffModal" style="z-index:82;">
   <div class="px-dialog" style="max-width:520px;border-color:#38bdf8;">
@@ -375,6 +394,7 @@
     meetingActive: false,
     activeMeeting: null,
     meetingSpeakerIdx: 0,
+    executiveReviews: [],
     stats: { totalHiredContractors: 9, totalDismissedContractors: 7, totalRollbacks: 0 },
     projects: [
       {
@@ -896,9 +916,136 @@
     add("HOF", "🏆 龙虎榜与财务", "绩效排行 + 成本账本", "#fb923c");
   }
 
+  function getLatestDirectorReport() {
+    const rev = (state.executiveReviews || [])[0] || null;
+    if (rev) {
+      return {
+        ...rev,
+        fullReport: rev.fullReport || state.director?.liveTelemetry?.latestReply || rev.directive || "",
+      };
+    }
+    if (state.director?.liveTelemetry?.latestReply || state.director?.brief) {
+      const p = activeProjects().find((x) => x.id === active2FProjectId) || state.projects[0];
+      return {
+        id: "EX-LIVE",
+        date: new Date().toISOString().slice(0, 10),
+        projectId: p?.id || null,
+        author: "战略总监",
+        headline: state.director.currentTask || "战略总监诊断报告",
+        directive: state.director.brief || "",
+        bossFocusMetrics: state.director.bossFocus || [],
+        portfolioCalls: [],
+        fullReport: state.director?.liveTelemetry?.latestReply || state.director.brief || "",
+        bossStatus: "unread",
+        routedTo: "pending",
+      };
+    }
+    return null;
+  }
+
+  let currentOpenReport = null;
+  function openExecReportModal(rev) {
+    const report = rev || getLatestDirectorReport();
+    if (!report) { showToast("战略总监暂未产出最终报告"); return; }
+    currentOpenReport = report;
+    const p = state.projects.find((x) => x.id === report.projectId) || activeProjects().find((x) => x.id === active2FProjectId) || state.projects[0];
+    document.getElementById("erTitle").textContent = `👑 战略总监最终报告 · ${report.id}${p ? ` (${p.title})` : ""}`;
+    const badge = document.getElementById("erBadge");
+    if (report.bossStatus === "read") { badge.className = "tag tag-green"; badge.textContent = "✅ 老大已阅"; }
+    else { badge.className = "tag tag-orange"; badge.textContent = "📬 待老大拍板"; }
+
+    const metricsHtml = (report.bossFocusMetrics || []).map((m) => `<li style="margin-bottom:4px;">${esc(m)}</li>`).join("");
+    const callsHtml = (report.portfolioCalls || []).map((c) => `<li style="margin-bottom:4px;">${esc(c)}</li>`).join("");
+    const fullText = report.fullReport || state.director?.liveTelemetry?.latestReply || report.directive || "";
+
+    document.getElementById("erBody").innerHTML = `
+      <div style="background:#1e293b;border:1px solid #facc15;border-radius:8px;padding:10px 12px;margin-bottom:10px;">
+        <div style="font-size:10.5px;color:#94a3b8;margin-bottom:4px;">📅 ${esc(report.date || "")} · 汇报人：${esc(report.author || "战略总监")}${report.routedTo && report.routedTo !== "pending" ? ` · 去向：${esc(report.routedTo)}` : ""}</div>
+        <div style="font-size:13.5px;font-weight:700;color:#fde047;line-height:1.45;">${esc(report.headline || "战略诊断报告")}</div>
+      </div>
+      <div style="background:#0f172a;border:1px solid #334155;border-radius:8px;padding:10px 12px;margin-bottom:10px;">
+        <div style="font-size:11px;font-weight:700;color:#38bdf8;margin-bottom:5px;">🧭 核心战略建议 / 行动路线</div>
+        <div style="font-size:12px;color:#e2e8f0;line-height:1.6;white-space:pre-wrap;">${esc(report.directive || "")}</div>
+      </div>
+      ${metricsHtml ? `<div style="background:#0f172a;border:1px solid #334155;border-radius:8px;padding:10px 12px;margin-bottom:10px;"><div style="font-size:11px;font-weight:700;color:#facc15;margin-bottom:5px;">🎯 老板视角核心关注指标</div><ul style="margin:0;padding-left:18px;font-size:11.5px;color:#cbd5e1;line-height:1.55;">${metricsHtml}</ul></div>` : ""}
+      ${callsHtml ? `<div style="background:#0f172a;border:1px solid #334155;border-radius:8px;padding:10px 12px;margin-bottom:10px;"><div style="font-size:11px;font-weight:700;color:#c084fc;margin-bottom:5px;">📌 项目定性与纠偏建议</div><ul style="margin:0;padding-left:18px;font-size:11.5px;color:#e9d5ff;line-height:1.55;">${callsHtml}</ul></div>` : ""}
+      <div style="background:#052e16;border:1px solid #15803d;border-radius:8px;padding:10px 12px;">
+        <div style="font-size:11px;font-weight:700;color:#4ade80;margin-bottom:6px;">📄 战略总监完整分析原文</div>
+        <div style="font-size:11.5px;color:#dcfce7;line-height:1.6;white-space:pre-wrap;max-height:280px;overflow-y:auto;">${esc(fullText)}</div>
+      </div>`;
+    document.getElementById("execReportModal").classList.add("open");
+  }
+
+  async function reportDirectorToBoss() {
+    const rev = getLatestDirectorReport();
+    if (!rev) { showToast("战略总监暂未产出可汇报的报告"); return; }
+    if (state.executiveReviews && state.executiveReviews[0] && state.executiveReviews[0].id === rev.id) {
+      state.executiveReviews[0].bossStatus = "unread";
+      state.executiveReviews[0].routedTo = "boss";
+    }
+    state.director.status = "done";
+    state.director.runState = "RUN_STATE_IDLE";
+    state.director.currentTask = `👑 ${rev.id} 已呈报老大`;
+    spawnFloatText(220, 90, "👑 已汇报给老大！", "#facc15");
+    broadcastBanner = { text: `👑 战略总监已将最终报告 (${rev.id}) 呈报老大审批箱！`, timer: 300 };
+    refreshUI();
+    if (rev.id && rev.id !== "EX-LIVE") {
+      await callHostTool("review_executive_report", { reviewId: rev.id, action: "deliver_to_boss", routedTo: "boss" });
+    }
+    openExecReportModal(rev);
+  }
+
+  function forwardDirectorToLead(revOverride = null) {
+    const rev = revOverride || getLatestDirectorReport();
+    const p = state.projects.find((x) => x.id === rev?.projectId) || activeProjects().find((x) => x.id === active2FProjectId) || state.projects[0];
+    const ctxText = rev
+      ? `【战略总监最终报告 ${rev.id}】\n核心判断：${rev.headline}\n\n战略路线：\n${rev.directive}\n\n完整分析：\n${rev.fullReport || ""}`
+      : (state.director?.liveTelemetry?.latestReply || state.director?.brief || "");
+    const defaultTask = p
+      ? `承接战略总监对 ${p.title} 的诊断报告，输出具体可落地的拆解方案与首阶段行动清单`
+      : "承接战略总监诊断报告，制定并推进具体落地方案";
+    openHandoffDialog("director", "3F 战略总监", p, ctxText, {
+      preferProjectLeads: true,
+      defaultTask,
+      reviewId: rev?.id && rev.id !== "EX-LIVE" ? rev.id : null,
+    });
+  }
+
+  document.getElementById("erCloseBtn").onclick = () => document.getElementById("execReportModal").classList.remove("open");
+  document.getElementById("execReportModal").onclick = (e) => { if (e.target.id === "execReportModal") document.getElementById("execReportModal").classList.remove("open"); };
+  document.getElementById("erMarkReadBtn").onclick = async () => {
+    const rev = currentOpenReport;
+    if (!rev) return;
+    const real = (state.executiveReviews || []).find((x) => x.id === rev.id);
+    if (real) real.bossStatus = "read";
+    rev.bossStatus = "read";
+    document.getElementById("execReportModal").classList.remove("open");
+    spawnFloatText(140, 120, "✅ 老大已阅采纳！", "#4ade80");
+    showToast(`✅ 老大已阅并采纳报告 ${rev.id}`);
+    refreshUI();
+    if (rev.id && rev.id !== "EX-LIVE") {
+      await callHostTool("review_executive_report", { reviewId: rev.id, action: "mark_read" });
+    }
+  };
+  document.getElementById("erForwardBtn").onclick = () => {
+    const rev = currentOpenReport;
+    document.getElementById("execReportModal").classList.remove("open");
+    forwardDirectorToLead(rev);
+  };
+  document.getElementById("erWorkflowBtn").onclick = () => {
+    const rev = currentOpenReport;
+    document.getElementById("execReportModal").classList.remove("open");
+    openWorkflowModal();
+    const gInp = document.getElementById("wfGoalInput");
+    if (gInp && rev) gInp.value = `落实战略总监报告(${rev.id})：${(rev.headline || rev.directive || "").slice(0, 80)}`;
+  };
+
   function renderInbox() {
     const list = document.getElementById("inboxList");
     const items = [];
+    for (const rev of state.executiveReviews || []) {
+      if (rev.bossStatus === "unread") items.push({ kind: "exec_report", rev });
+    }
     for (const run of state.workflowRuns || []) {
       for (const t of run.tasks || []) {
         if (t.status === "awaiting_gate") items.push({ kind: "wf_gate", run, t });
@@ -918,7 +1065,21 @@
     for (const it of items) {
       const div = document.createElement("div"); div.className = "inbox-item";
       const row = document.createElement("div"); row.className = "action-row";
-      if (it.kind === "wf_gate") {
+      if (it.kind === "exec_report") {
+        div.style.borderColor = "#facc15";
+        div.innerHTML = `<div class="i-title">🧭 战略总监最终报告 · ${esc(it.rev.id)}</div><div style="font-weight:700;color:#fef08a;margin-bottom:3px;">${esc(it.rev.headline || "")}</div><div>${esc((it.rev.directive || "").slice(0, 96))}${(it.rev.directive || "").length > 96 ? "…" : ""}</div>`;
+        const bRead = document.createElement("button"); bRead.className = "gold-btn"; bRead.textContent = "📄 阅读完整报告";
+        bRead.onclick = () => openExecReportModal(it.rev);
+        const bFwd = document.createElement("button"); bFwd.className = "primary"; bFwd.textContent = "🔀 转项目主管";
+        bFwd.onclick = () => forwardDirectorToLead(it.rev);
+        const bOk = document.createElement("button"); bOk.className = "success"; bOk.textContent = "✅ 已阅";
+        bOk.onclick = async () => {
+          it.rev.bossStatus = "read";
+          refreshUI();
+          await callHostTool("review_executive_report", { reviewId: it.rev.id, action: "mark_read" });
+        };
+        row.append(bRead, bFwd, bOk);
+      } else if (it.kind === "wf_gate") {
         div.innerHTML = `<div class="i-title">🚪 编排闸门 · [${esc(it.run.id)}/${esc(it.t.id)}] ${esc(it.t.title)}</div><div>下游角色：<b>${esc(it.t.actorLabel || it.t.actor)}</b> (${esc(it.t.model || "pro")}) · 上游已交活，请老板拍板放行！</div>`;
         const bOk = document.createElement("button"); bOk.className = "success"; bOk.textContent = "✅ 批准放行";
         bOk.onclick = async () => { await handleWorkflowGateAction(it.run.id, it.t.id, "approve"); };
@@ -976,8 +1137,13 @@
     const col = STATUS_COLOR[status] || "#64748b";
     const lbl = STATUS_LABEL[status] || status || "⚪ 待命中";
     const tel = actorObj?.liveTelemetry || null;
-    const isLiveRunning = actorObj?.runState === "RUN_STATE_RUNNING" || tel?.isRecentlyActive;
-    const activePulse = isLiveRunning ? " · 🟢 独立对话运行中" : (status === "thinking" || status === "coding" || status === "working" ? " · 真 AI 活跃中" : "");
+    const isLiveRunning = Boolean(
+      actorObj?.runState === "RUN_STATE_RUNNING" &&
+      !(tel?.isCompleted) &&
+      status !== "done" &&
+      status !== "idle"
+    );
+    const activePulse = isLiveRunning ? " · 🟢 独立对话运行中" : (status === "done" && actorObj?.conversationId ? " · ✅ 对话已收口" : (status === "thinking" || status === "coding" || status === "working" ? " · 真 AI 活跃中" : ""));
     sr.innerHTML = `<span class="status-pill" style="border-color:${col};color:${col};"><span class="dot" style="background:${col};"></span>${esc(lbl)}${activePulse}</span>`;
 
     // Real Independent Conversation Card (conversationId + model + real tokens + live tool calls)
@@ -987,7 +1153,7 @@
       const totalTok = tel ? ((tel.totalInputTokens || 0) + (tel.totalOutputTokens || 0)) : 0;
       const tokStr = totalTok > 0 ? `${(totalTok / 1000).toFixed(1)}k tok` : "计算中";
       const modelStr = tel?.model || actorObj.modelTier || "auto";
-      const stateStr = isLiveRunning ? "🟢 RUNNING" : (actorObj.runState === "RUN_STATE_IDLE" ? "⚪ IDLE" : "🔵 BOUND");
+      const stateStr = isLiveRunning ? "🟢 RUNNING" : ((status === "done" || tel?.isCompleted) ? "✅ COMPLETED" : (actorObj.runState === "RUN_STATE_IDLE" ? "⚪ IDLE" : "🔵 BOUND"));
       const toolsHtml = (tel?.recentTools || []).slice(0, 5).map((t) => `<span class="tool-chip">🔧 ${esc(t.name)}</span>`).join("");
       convBox.innerHTML = `<div><b>💬 独立对话:</b> <code>${esc(actorObj.conversationId.slice(0, 8))}…</code> · ${stateStr}</div><div><b>🤖 模型:</b> ${esc(modelStr)} · <b>步数:</b> ${tel?.stepCount || 0} · <b>用量:</b> ${tokStr}</div>${toolsHtml ? `<div style="margin-top:3px;">${toolsHtml}</div>` : ""}`;
     } else {
@@ -1033,22 +1199,24 @@
   }
 
   let pendingHandoff = null;
-  function openHandoffDialog(fromActor, fromLabel, proj, defaultContext = "") {
+  function openHandoffDialog(fromActor, fromLabel, proj, defaultContext = "", opts = {}) {
     const p = proj || activeProjects().find((x) => x.id === active2FProjectId) || state.projects[0] || null;
-    const targets = [
+    const leadTargets = [];
+    if (p) {
+      for (const d of p.departments || []) {
+        leadTargets.push({ id: d.id, label: `${d.icon || "🧑‍💼"} 2F ${d.roleZh} (${p.title})`, defaultModel: d.tier || "pro" });
+      }
+      for (const c of (p.contractors || []).filter((x) => x.status !== "dismissed" && x.status !== "rolled_back")) {
+        leadTargets.push({ id: c.id, label: `🦺 外包 ${c.label} (${p.title})`, defaultModel: c.modelTier || "flash" });
+      }
+    }
+    const execTargets = [
       { id: "director", label: "🧭 3F 战略总监", defaultModel: "pro" },
       { id: "neon", label: "🦺 3F 包工头一号 · 氖喵", defaultModel: "pro" },
       { id: "carbon", label: "🔍 3F 首席质检官 · 碳喵", defaultModel: "pro" },
       { id: "docControl", label: "🗂️ 2F 文控专员", defaultModel: "flash" },
     ];
-    if (p) {
-      for (const d of p.departments || []) {
-        targets.push({ id: d.id, label: `${d.icon || "🧑‍💼"} 2F ${d.roleZh} (${p.title})`, defaultModel: d.tier || "pro" });
-      }
-      for (const c of (p.contractors || []).filter((x) => x.status !== "dismissed" && x.status !== "rolled_back")) {
-        targets.push({ id: c.id, label: `🦺 外包 ${c.label} (${p.title})`, defaultModel: c.modelTier || "flash" });
-      }
-    }
+    const targets = opts.preferProjectLeads ? [...leadTargets, ...execTargets] : [...execTargets, ...leadTargets];
     const filtered = targets.filter((t) => t.id !== fromActor);
     const sel = document.getElementById("hoTargetSelect");
     sel.innerHTML = filtered.map((t) => `<option value="${esc(t.id)}" data-model="${esc(t.defaultModel)}">${esc(t.label)}</option>`).join("");
@@ -1058,10 +1226,12 @@
       const opt = sel.options[sel.selectedIndex];
       if (opt && opt.dataset.model) modSel.value = opt.dataset.model;
     };
-    document.getElementById("hoTitle").textContent = `🔀 从 [${fromLabel}] 流转任务给下游独立对话`;
-    document.getElementById("hoTaskInput").value = "";
+    document.getElementById("hoTitle").textContent = opts.preferProjectLeads
+      ? `🔀 将 [${fromLabel}] 报告转交项目主管（开启独立对话）`
+      : `🔀 从 [${fromLabel}] 流转任务给下游独立对话`;
+    document.getElementById("hoTaskInput").value = opts.defaultTask || "";
     document.getElementById("hoContextInput").value = defaultContext || "";
-    pendingHandoff = { fromActor, fromLabel, proj: p };
+    pendingHandoff = { fromActor, fromLabel, proj: p, reviewId: opts.reviewId || null };
     document.getElementById("handoffModal").classList.add("open");
     setTimeout(() => document.getElementById("hoTaskInput").focus(), 20);
   }
@@ -1075,8 +1245,11 @@
     const task = document.getElementById("hoTaskInput").value.trim();
     const ctxText = document.getElementById("hoContextInput").value.trim();
     if (!task) { showToast("请填写交给下游角色的具体任务！"); return; }
-    const { fromActor, proj } = pendingHandoff;
+    const { fromActor, proj, reviewId } = pendingHandoff;
     document.getElementById("handoffModal").classList.remove("open");
+    if (reviewId) {
+      await callHostTool("review_executive_report", { reviewId, action: "forward_to_lead", routedTo: targetLabel });
+    }
     await spawnIndependentRoleConversation({
       actor: targetId,
       projectId: proj?.id || null,
@@ -1128,11 +1301,11 @@
       const triggerDirectorWork = async (directive) => {
         state.director.brief = directive;
         state.director.status = "thinking";
+        state.director.runState = "RUN_STATE_RUNNING";
         state.director.currentTask = `分析中：${directive.slice(0, 10)}`;
         broadcastBanner = { text: `🧭 已开启战略总监独立对话：${directive.slice(0, 24)}`, timer: 360 };
         spawnFloatText(319, 120, "💬 总监独立对话已启动！", "#38bdf8");
         renderInspector();
-        await callHostTool("submit_executive_review", { headline: directive.slice(0, 24), bossFocusMetrics: state.director.bossFocus || [], directive, portfolioCalls: [] });
         await spawnIndependentRoleConversation({
           actor: "director",
           projectId: p?.id || null,
@@ -1142,22 +1315,23 @@
           label: "3F 战略总监",
         });
       };
-      const bBrief = document.createElement("button"); bBrief.className = "gold-btn"; bBrief.textContent = "🚀 新建批示 (开启独立对话)";
+      const latestRep = getLatestDirectorReport();
+      if (latestRep) {
+        const bReportBoss = document.createElement("button"); bReportBoss.className = "gold-btn"; bReportBoss.textContent = "👑 汇报给老大（看完整报告）";
+        bReportBoss.onclick = () => reportDirectorToBoss();
+        const bToLead = document.createElement("button"); bToLead.className = "primary"; bToLead.textContent = "🔀 转给项目主管执行";
+        bToLead.onclick = () => forwardDirectorToLead(latestRep);
+        act.append(bReportBoss, bToLead);
+      }
+      const bBrief = document.createElement("button"); bBrief.className = latestRep ? "" : "gold-btn"; bBrief.textContent = "🚀 新建批示 (开启独立对话)";
       bBrief.onclick = async () => {
         const msg = await showPromptDialog("输入要交给「战略总监独立对话 (Pro)」执行的批示或调研问题：", "", "🧭 开启战略总监独立对话", "例如：分析 SZMOM 当前架构设计缺陷与演进大方向");
         if (msg && msg.trim()) await triggerDirectorWork(msg.trim());
       };
       act.append(bBrief);
-      if (state.director.brief) {
-        const bRunCur = document.createElement("button"); bRunCur.className = "primary"; bRunCur.textContent = "▶️ 独立对话执行当前批示";
-        bRunCur.onclick = () => triggerDirectorWork(state.director.brief);
-        act.append(bRunCur);
-      }
-      const bHo = document.createElement("button"); bHo.textContent = "🔀 把结论流转给下游主管";
-      bHo.onclick = () => openHandoffDialog("director", "3F 战略总监", p, state.director.liveTelemetry?.latestReply || state.director.brief);
       const bRig = document.createElement("button"); bRig.textContent = state.director.rig === "mac" ? "🔥 换 5090" : "🍎 换 Mac";
       bRig.onclick = () => { state.director.rig = state.director.rig === "mac" ? "rtx5090" : "mac"; renderInspector(); };
-      act.append(bHo, bRig);
+      act.append(bRig);
       document.getElementById("inspLogs").innerHTML = (state.director.logs || []).slice(0, 8).map((l) => `<li>${esc(l)}</li>`).join("");
       return;
     }
@@ -1499,6 +1673,7 @@
     if (snap.carbonQa) state.carbon = { ...state.carbon, ...snap.carbonQa };
     if (snap.director) state.director = { ...state.director, ...snap.director };
     if (snap.docControl) state.docControl = { ...state.docControl, ...snap.docControl };
+    if (Array.isArray(snap.executiveReviews)) state.executiveReviews = snap.executiveReviews;
     if (Array.isArray(snap.workflowRuns)) state.workflowRuns = snap.workflowRuns;
     if (document.getElementById("wfModal")?.classList.contains("open")) renderWorkflowBoard();
     if (snap.activeMeeting === null) {
@@ -1775,16 +1950,39 @@
         ctx.fillText(o.title, o.x + 8, o.y + 18);
       }
       // 1. Boss
+      const unreadExecList = (state.executiveReviews || []).filter((r) => r.bossStatus === "unread");
       drawRig(58, 142, "mac", true, tick);
-      drawChar(126, 130, PALETTES.boss, "idle", tick, "老大 (董事长)", 0.92);
-      drawTaskScroll(110, 62, "看大局 & 拍板验收", "idle", tick, 152, 10);
-      drawPlaque(34, 182, "👑 最终拍板权", "听汇报 · 终审验收", false, false);
+      drawChar(126, 130, PALETTES.boss, unreadExecList.length > 0 ? "reviewing" : "idle", tick, "老大 (董事长)", 0.92);
+      drawTaskScroll(110, 62, unreadExecList.length > 0 ? `📬 ${unreadExecList.length}份总监报告待阅` : "看大局 & 拍板验收", unreadExecList.length > 0 ? "reviewing" : "idle", tick, 152, 11);
+      drawPlaque(34, 182, unreadExecList.length > 0 ? `📬 ${unreadExecList.length} 份报告待审` : "👑 最终拍板权", unreadExecList.length > 0 ? "点我阅览总监终版报告" : "听汇报 · 终审验收", unreadExecList.length > 0, false);
+      if (unreadExecList.length > 0) {
+        hitRegions.push({ x: 20, y: 18, w: 181, h: 210, openBossReport: unreadExecList[0] });
+      }
 
-      // 2. Strategy Director (只看大局与老板视角)
+      // 2. Strategy Director (只看大局与老板视角 + 头顶「汇报老大 / 转项目主管」快捷选项)
+      const dirTel = state.director.liveTelemetry;
+      const dirRunning = Boolean(state.director.runState === "RUN_STATE_RUNNING" && !(dirTel?.isCompleted) && state.director.status !== "done" && state.director.status !== "idle");
+      const dirHasReport = Boolean(!dirRunning && (state.director.status === "done" || (state.executiveReviews || []).length > 0 || dirTel?.latestReply));
+      if (dirHasReport) {
+        ctx.fillStyle = "#4ade80"; setFont(9, true); ctx.textAlign = "right";
+        ctx.fillText("✅ 已完工", 388, 36);
+        // Floating choice pills directly above Director's head
+        ctx.fillStyle = "#854d0e"; ctx.fillRect(220, 43, 82, 22);
+        ctx.strokeStyle = "#facc15"; ctx.lineWidth = 1.5; ctx.strokeRect(220, 43, 82, 22);
+        ctx.fillStyle = "#fef08a"; setFont(9, true); ctx.textAlign = "center";
+        ctx.fillText("👑 汇报老大", 261, 58);
+        hitRegions.push({ x: 220, y: 43, w: 82, h: 22, directorReportBoss: true });
+
+        ctx.fillStyle = "#1e3a8a"; ctx.fillRect(306, 43, 82, 22);
+        ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 1.5; ctx.strokeRect(306, 43, 82, 22);
+        ctx.fillStyle = "#e0f2fe"; setFont(9, true); ctx.textAlign = "center";
+        ctx.fillText("🔀 转项目主管", 347, 58);
+        hitRegions.push({ x: 306, y: 43, w: 82, h: 22, directorForwardLead: true });
+      }
       drawRig(251, 142, state.director.rig, true, tick + 2);
       drawChar(319, 130, PALETTES.director, state.director.status, tick + 1, "战略总监", 0.92, selectedEntity.kind === "director");
-      drawTaskScroll(303, 62, state.director.currentTask, state.director.status, tick + 3, 156, 10);
-      drawPlaque(227, 182, "🧭 老板视角大盘", "不盯细节 · 只看方向", false, false);
+      drawTaskScroll(303, dirHasReport ? 70 : 62, state.director.currentTask, state.director.status, tick + 3, 156, 10);
+      drawPlaque(227, 182, "🧭 老板视角大盘", dirHasReport ? "点上方选汇报或流转" : "不盯细节 · 只看方向", false, false);
       hitRegions.push({ x: 213, y: 18, w: 181, h: 210, entity: { kind: "director" } });
 
       // 3. Neon-Cat
@@ -2222,6 +2420,9 @@
     const mx = ((e.clientX - r.left) / r.width) * 800, my = ((e.clientY - r.top) / r.height) * 520;
     for (const h of hitRegions) {
       if (mx >= h.x && mx <= h.x + h.w && my >= h.y && my <= h.y + h.h) {
+        if (h.directorReportBoss) { reportDirectorToBoss(); return; }
+        if (h.directorForwardLead) { forwardDirectorToLead(); return; }
+        if (h.openBossReport) { openExecReportModal(h.openBossReport); return; }
         if (h.openWb) { openWorkbench(h.openWb, "gantt"); return; }
         if (h.editPath) { const ep = state.projects.find((x) => x.id === h.editPath); if (ep) editProjectWorkspace(ep); return; }
         if (h.openWbAccept) { openWorkbench(h.openWbAccept, "accept"); return; }
