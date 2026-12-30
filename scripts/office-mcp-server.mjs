@@ -152,6 +152,7 @@ function ensureRegistry() {
   if (!reg.executiveReviews) reg.executiveReviews = [];
   if (!reg.liveFeed) reg.liveFeed = [];
   if (!reg.handoffs) reg.handoffs = [];
+  if (!reg.workflowRuns) reg.workflowRuns = [];
   if (!reg.hajimiVp.thoughts) reg.hajimiVp.thoughts = [];
   if (!reg.carbonQa.thoughts) reg.carbonQa.thoughts = [];
   if (!reg.director.thoughts) reg.director.thoughts = [];
@@ -506,8 +507,25 @@ function buildSnapshot() {
     byProject.push({ projectId: p.id, floor: p.floor, title: p.title, workspacePath: p.workspacePath || "(未绑定目录)", estTokens: pTok, estCostUsd: Number(pUsd.toFixed(4)), rollbacks: pRollbacks });
   }
   const finance = { totalEstTokens, totalEstCostUsd: Number(totalEstCostUsd.toFixed(4)), headcountSaved: reg.stats?.totalDismissedContractors || 0, byProject };
+  const enrichedRuns = (reg.workflowRuns || []).map((run) => ({
+    ...run,
+    tasks: (run.tasks || []).map((t) => {
+      const tel = t.conversationId ? readConversationTelemetry(t.conversationId) : null;
+      return tel ? { ...t, liveTelemetry: tel } : t;
+    }),
+  }));
+  for (const run of enrichedRuns) {
+    for (const t of run.tasks || []) {
+      if (t.status === "awaiting_gate") {
+        bossInbox.push({ type: "workflow_gate", runId: run.id, taskId: t.id, projectId: run.projectId, title: `🚪 闸门放行 · [${run.id}/${t.id}] ${t.title}`, summary: `待放行角色：${t.actorLabel || t.actor} (${t.model})` });
+      } else if (t.status === "asking_boss" && t.pendingQuestion) {
+        bossInbox.push({ type: "workflow_question", runId: run.id, taskId: t.id, projectId: run.projectId, title: `❓ 角色请示 · [${run.id}/${t.id}] ${t.actorLabel || t.actor}`, summary: t.pendingQuestion.question, options: t.pendingQuestion.options || [] });
+      }
+    }
+  }
   return {
     ...reg,
+    workflowRuns: enrichedRuns,
     hajimiVp: enrichActorWithConversation(reg.hajimiVp),
     carbonQa: enrichActorWithConversation(reg.carbonQa),
     director: enrichActorWithConversation(reg.director),
@@ -989,6 +1007,98 @@ const TOOLS = [
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
+    name: "create_workflow_run",
+    description: "Create and launch an Orca-style multi-role Task DAG business workflow run. Root nodes auto-spawn real independent role conversations in parallel; downstream nodes auto-trigger as dependencies complete or pause at Boss Decision Gates.",
+    inputSchema: {
+      type: "object",
+      required: ["projectId", "title", "tasks"],
+      properties: {
+        projectId: { type: "string" },
+        title: { type: "string" },
+        goal: { type: "string" },
+        autoStart: { type: "boolean" },
+        tasks: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["id", "title", "actor", "spec"],
+            properties: {
+              id: { type: "string" },
+              title: { type: "string" },
+              actor: { type: "string" },
+              model: { type: "string", enum: ["pro", "flash", "flash_lite"] },
+              spec: { type: "string" },
+              dependsOn: { type: "array", items: { type: "string" } },
+              requireGate: { type: "boolean" },
+            },
+          },
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "complete_workflow_task",
+    description: "Worker role settles its assigned DAG task with deliverable & evidence, automatically unblocking and spawning downstream role conversations in the workflow.",
+    inputSchema: {
+      type: "object",
+      required: ["runId", "taskId", "outcome", "deliverable"],
+      properties: {
+        runId: { type: "string" },
+        taskId: { type: "string" },
+        outcome: { type: "string", enum: ["succeeded", "failed"] },
+        deliverable: { type: "string" },
+        artifacts: { type: "array", items: { type: "string" } },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "approve_workflow_gate",
+    description: "Boss approves or rejects a DAG task waiting at a Decision Gate (or retries a failed/pending task), immediately launching its independent role conversation.",
+    inputSchema: {
+      type: "object",
+      required: ["runId", "taskId", "decision"],
+      properties: {
+        runId: { type: "string" },
+        taskId: { type: "string" },
+        decision: { type: "string", enum: ["approve", "reject", "retry"] },
+        notes: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "worker_ask_boss",
+    description: "A worker role pauses its DAG task to ask the Boss a blocking decision question (shown in the Boss Approval Inbox & DAG Board).",
+    inputSchema: {
+      type: "object",
+      required: ["runId", "taskId", "actor", "question"],
+      properties: {
+        runId: { type: "string" },
+        taskId: { type: "string" },
+        actor: { type: "string" },
+        question: { type: "string" },
+        options: { type: "array", items: { type: "string" } },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "reply_worker_question",
+    description: "Boss replies to a worker role's blocking question and resumes execution with the Boss's decision.",
+    inputSchema: {
+      type: "object",
+      required: ["runId", "taskId", "answer"],
+      properties: {
+        runId: { type: "string" },
+        taskId: { type: "string" },
+        answer: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: "manage_department_roster",
     description: "Hire a new Project Lead, dismiss an existing Project Lead, or update a lead's task on a project floor.",
     inputSchema: {
@@ -1016,10 +1126,351 @@ async function handleToolCall(name, toolArgs = {}) {
     if (name === "sync_agent_conversations") {
       return await handleSyncConversations();
     }
+    if (name === "create_workflow_run") {
+      return await handleCreateWorkflowRun(toolArgs);
+    }
+    if (name === "complete_workflow_task") {
+      return await handleCompleteWorkflowTask(toolArgs);
+    }
+    if (name === "approve_workflow_gate") {
+      return await handleApproveWorkflowGate(toolArgs);
+    }
+    if (name === "reply_worker_question") {
+      return await handleReplyWorkerQuestion(toolArgs);
+    }
     return withDataLock(() => handleToolCallLocked(name, toolArgs));
   } catch (err) {
     return { isError: true, content: [{ type: "text", text: `Pixel HQ tool error (${name}): ${err.message}` }] };
   }
+}
+
+function detectDagCycle(tasks) {
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  const state = new Map(); // 1=visiting, 2=visited
+  const dfs = (id) => {
+    const s = state.get(id) || 0;
+    if (s === 1) return true;
+    if (s === 2) return false;
+    state.set(id, 1);
+    const t = byId.get(id);
+    for (const dep of t?.dependsOn || []) {
+      if (!byId.has(dep)) throw new Error(`Unknown dependency "${dep}" on task "${id}"`);
+      if (dfs(dep)) return true;
+    }
+    state.set(id, 2);
+    return false;
+  };
+  for (const t of tasks) if (dfs(t.id)) return true;
+  return false;
+}
+
+function buildWorkflowWorkerPrompt({ run, task, proj, resolved, upstreamSummary, bossAnswer = "" }) {
+  const base = buildIndependentRolePrompt({
+    actor: task.actor,
+    roleLabel: resolved.label,
+    agentFile: resolved.agentFile,
+    project: proj,
+    task: `[${run.id} / ${task.id}] ${task.title}\n${task.spec}`,
+    handoffContext: upstreamSummary,
+    fromActor: (task.dependsOn || []).length > 0 ? `DAG 上游 (${task.dependsOn.join(", ")})` : "老板业务编排启动",
+  });
+  const extra = [
+    ``,
+    `## Orca 风格编排工单协议（必须严格遵守）`,
+    `- **Run ID**: \`${run.id}\` | **Task ID**: \`${task.id}\` | **你的角色**: \`${task.actor}\``,
+    `- **如遇需要老板拍板的阻塞问题**：调用 \`worker_ask_boss(runId: "${run.id}", taskId: "${task.id}", actor: "${task.actor}", question: "...", options: ["选项A", "选项B"])\` 后结束本轮等待老板回复。`,
+    `- **完成任务后（触发下游自动流转）**：必须调用 \`complete_workflow_task(runId: "${run.id}", taskId: "${task.id}", outcome: "succeeded", deliverable: "<给下游角色和老板的核心产出与证据摘要>", artifacts: ["修改或产出的文件路径"])\`！引擎将自动把你的 \`deliverable\` 注入下游角色并拉起下游独立对话！`,
+  ];
+  if (bossAnswer) {
+    extra.push(``, `## 👑 老板对你提问的最新批复`, bossAnswer);
+  }
+  return base + "\n" + extra.join("\n");
+}
+
+async function launchWorkflowTaskNode(runId, taskId, bossAnswer = "") {
+  const prep = withDataLock(() => {
+    const reg = ensureRegistry();
+    const run = (reg.workflowRuns || []).find((r) => r.id === runId);
+    if (!run) return { error: `Workflow run not found: ${runId}` };
+    const task = (run.tasks || []).find((t) => t.id === taskId);
+    if (!task) return { error: `Task ${taskId} not found in ${runId}` };
+    const resolved = resolveActorTarget(reg, task.actor, run.projectId);
+    if (!resolved) return { error: `Unknown actor "${task.actor}" for task ${taskId}` };
+
+    const upstreamBlocks = [];
+    for (const depId of task.dependsOn || []) {
+      const dep = run.tasks.find((x) => x.id === depId);
+      if (dep) {
+        upstreamBlocks.push(`### 上游 [${dep.id}] ${dep.title} (${dep.actorLabel || dep.actor})\n${dep.deliverable || "(无摘要)"}`);
+      }
+    }
+    const upstreamSummary = upstreamBlocks.join("\n\n");
+    const model = task.model || resolved.defaultModel || "pro";
+    const title = `[${resolved.proj ? resolved.proj.title : "PixelHQ"} ${run.id}/${task.id}] ${resolved.label}: ${task.title.slice(0, 20)}`;
+    const prompt = buildWorkflowWorkerPrompt({ run, task, proj: resolved.proj, resolved, upstreamSummary, bossAnswer });
+    return { run, task, resolved, model, title, prompt, projectId: resolved.proj?.id || null };
+  });
+  if (prep.error) return { error: prep.error };
+
+  let spawnedConvId = null;
+  let spawnedVia = "needs_ui_new_conversation";
+  if (hasConversationServiceEnv()) {
+    const createBody = {
+      title: prep.title,
+      model: prep.model,
+      tags: ["pixel-hq", "workflow", runId, taskId, prep.task.actor],
+      prompt: [{ text: prep.prompt }],
+    };
+    if (process.env.ANTIGRAVITY_PROJECT_ID && process.env.ANTIGRAVITY_PROJECT_ID !== "outside-of-project") {
+      createBody.projectId = process.env.ANTIGRAVITY_PROJECT_ID;
+    }
+    const res = await callConversationService("CreateConversation", createBody);
+    if (res.ok && res.data?.conversation?.id) {
+      spawnedConvId = res.data.conversation.id;
+      spawnedVia = "conversation_service";
+    }
+  }
+
+  withDataLock(() => {
+    const reg = ensureRegistry();
+    const now = new Date().toISOString();
+    const ts = now.slice(11, 19);
+    const run = (reg.workflowRuns || []).find((r) => r.id === runId);
+    const task = run?.tasks?.find((t) => t.id === taskId);
+    if (task) {
+      task.status = "running";
+      task.startedAt = now;
+      task.pendingQuestion = null;
+      if (spawnedConvId) task.conversationId = spawnedConvId;
+    }
+    const resolved = resolveActorTarget(reg, prep.task.actor, prep.projectId);
+    if (resolved) {
+      const target = resolved.target;
+      target.status = "thinking";
+      target.modelTier = prep.model;
+      target.currentTask = `[${runId}/${taskId}] ${prep.task.title.slice(0, 18)}`;
+      if (spawnedConvId) {
+        target.conversationId = spawnedConvId;
+        target.runState = "RUN_STATE_RUNNING";
+      }
+      target.logs = target.logs || [];
+      target.logs.unshift(`[${ts}] ⚡ 编排接单 [${runId}/${taskId}] ${prep.task.title}`);
+      if (!resolved.isGlobal && resolved.proj) saveProject(resolved.proj);
+    }
+    saveRegistry(reg);
+  });
+
+  return {
+    runId,
+    taskId,
+    actor: prep.task.actor,
+    actorLabel: prep.resolved.label,
+    projectId: prep.projectId,
+    model: prep.model,
+    title: prep.title,
+    prompt: prep.prompt,
+    spawnedVia,
+    conversationId: spawnedConvId,
+  };
+}
+
+async function advanceWorkflowRun(runId) {
+  // Find all pending tasks whose dependencies are all done
+  const readyPlan = withDataLock(() => {
+    const reg = ensureRegistry();
+    const run = (reg.workflowRuns || []).find((r) => r.id === runId);
+    if (!run) return { toLaunch: [], gated: [], allDone: false };
+    const byId = new Map((run.tasks || []).map((t) => [t.id, t]));
+    const toLaunch = [];
+    const gated = [];
+    for (const t of run.tasks || []) {
+      if (t.status !== "pending") continue;
+      const depsOk = (t.dependsOn || []).every((depId) => byId.get(depId)?.status === "done");
+      if (!depsOk) continue;
+      if (t.requireGate && !t.gateApproved) {
+        t.status = "awaiting_gate";
+        gated.push(t.id);
+      } else {
+        toLaunch.push(t.id);
+      }
+    }
+    const allDone = (run.tasks || []).length > 0 && run.tasks.every((t) => t.status === "done");
+    const anyFailed = (run.tasks || []).some((t) => t.status === "failed");
+    run.status = allDone ? "completed" : anyFailed ? "attention" : gated.length > 0 ? "awaiting_gate" : "running";
+    run.updatedAt = new Date().toISOString();
+    saveRegistry(reg);
+    return { toLaunch, gated, allDone };
+  });
+
+  const launched = [];
+  for (const tid of readyPlan.toLaunch) {
+    const r = await launchWorkflowTaskNode(runId, tid);
+    if (!r.error) launched.push(r);
+  }
+  return { launched, gated: readyPlan.gated, allDone: readyPlan.allDone };
+}
+
+async function handleCreateWorkflowRun(toolArgs = {}) {
+  const created = withDataLock(() => {
+    const reg = ensureRegistry();
+    const proj = loadProject(toolArgs.projectId);
+    if (!proj) return { error: `Project not found: ${toolArgs.projectId}` };
+    const rawTasks = Array.isArray(toolArgs.tasks) ? toolArgs.tasks : [];
+    if (rawTasks.length === 0) return { error: "Workflow run requires at least 1 task node." };
+    const seen = new Set();
+    const normTasks = rawTasks.map((t, idx) => {
+      const id = String(t.id || `T${idx + 1}`).trim();
+      if (!isSafeId(id)) throw new Error(`Invalid task id: ${id}`);
+      if (seen.has(id)) throw new Error(`Duplicate task id: ${id}`);
+      seen.add(id);
+      const resolved = resolveActorTarget(reg, t.actor, proj.id);
+      if (!resolved) throw new Error(`Unknown actor "${t.actor}" on task ${id}`);
+      return {
+        id,
+        title: String(t.title || "").trim(),
+        actor: t.actor,
+        actorLabel: resolved.label,
+        model: t.model || resolved.defaultModel || "pro",
+        spec: String(t.spec || "").trim(),
+        dependsOn: Array.isArray(t.dependsOn) ? t.dependsOn : [],
+        requireGate: Boolean(t.requireGate),
+        gateApproved: false,
+        status: "pending",
+        conversationId: null,
+        deliverable: "",
+        artifacts: [],
+        pendingQuestion: null,
+      };
+    });
+    if (detectDagCycle(normTasks)) return { error: "Task DAG contains a dependency cycle!" };
+
+    reg.workflowRuns = reg.workflowRuns || [];
+    const now = new Date().toISOString();
+    const runId = `WF-${String(reg.workflowRuns.length + 1).padStart(3, "0")}`;
+    const run = {
+      id: runId,
+      projectId: proj.id,
+      projectTitle: proj.title,
+      workspacePath: proj.workspacePath || "",
+      title: String(toolArgs.title || "业务编排流水线").trim(),
+      goal: String(toolArgs.goal || toolArgs.title || "").trim(),
+      status: "running",
+      tasks: normTasks,
+      createdAt: now,
+      updatedAt: now,
+    };
+    reg.workflowRuns.unshift(run);
+    reg.workflowRuns = reg.workflowRuns.slice(0, 30);
+    saveRegistry(reg);
+    return { run };
+  });
+  if (created.error) return { isError: true, content: [{ type: "text", text: created.error }] };
+
+  const adv = toolArgs.autoStart === false ? { launched: [], gated: [], allDone: false } : await advanceWorkflowRun(created.run.id);
+  const snap = withDataLock(() => buildSnapshot());
+  const pendingUiSpawns = adv.launched.filter((x) => x.spawnedVia === "needs_ui_new_conversation");
+  return {
+    content: [{
+      type: "text",
+      text: `Created Workflow Run ${created.run.id} (${created.run.tasks.length} DAG nodes). Auto-launched ${adv.launched.length} root role conversations (${adv.gated.length} waiting at Boss gate).`,
+    }],
+    structuredContent: { ...snap, workflowEvent: { runId: created.run.id, launched: adv.launched, gated: adv.gated, pendingUiSpawns } },
+  };
+}
+
+async function handleCompleteWorkflowTask(toolArgs = {}) {
+  const settled = withDataLock(() => {
+    const reg = ensureRegistry();
+    const now = new Date().toISOString();
+    const ts = now.slice(11, 19);
+    const run = (reg.workflowRuns || []).find((r) => r.id === toolArgs.runId);
+    if (!run) return { error: `Workflow run not found: ${toolArgs.runId}` };
+    const task = (run.tasks || []).find((t) => t.id === toolArgs.taskId);
+    if (!task) return { error: `Task ${toolArgs.taskId} not found in ${toolArgs.runId}` };
+    task.status = toolArgs.outcome === "succeeded" ? "done" : "failed";
+    task.deliverable = String(toolArgs.deliverable || "").trim();
+    task.artifacts = Array.isArray(toolArgs.artifacts) ? toolArgs.artifacts : [];
+    task.completedAt = now;
+    task.pendingQuestion = null;
+
+    const resolved = resolveActorTarget(reg, task.actor, run.projectId);
+    if (resolved) {
+      resolved.target.status = toolArgs.outcome === "succeeded" ? "done" : "blocked";
+      resolved.target.currentTask = `${toolArgs.outcome === "succeeded" ? "✅" : "❌"} [${run.id}/${task.id}] ${task.title.slice(0, 14)}`;
+      resolved.target.logs = resolved.target.logs || [];
+      resolved.target.logs.unshift(`[${ts}] ${toolArgs.outcome === "succeeded" ? "✅ 交活" : "❌ 失败"} [${run.id}/${task.id}]：${task.deliverable.slice(0, 80)}`);
+      if (!resolved.isGlobal && resolved.proj) saveProject(resolved.proj);
+    }
+    saveRegistry(reg);
+    return { run, task };
+  });
+  if (settled.error) return { isError: true, content: [{ type: "text", text: settled.error }] };
+
+  const adv = toolArgs.outcome === "succeeded" ? await advanceWorkflowRun(toolArgs.runId) : { launched: [], gated: [], allDone: false };
+  const snap = withDataLock(() => buildSnapshot());
+  const pendingUiSpawns = adv.launched.filter((x) => x.spawnedVia === "needs_ui_new_conversation");
+  return {
+    content: [{
+      type: "text",
+      text: `Settled ${toolArgs.runId}/${toolArgs.taskId} (${toolArgs.outcome}). Downstream auto-launched: ${adv.launched.length}, waiting at Boss Gate: ${adv.gated.length}.`,
+    }],
+    structuredContent: { ...snap, workflowEvent: { runId: toolArgs.runId, launched: adv.launched, gated: adv.gated, pendingUiSpawns } },
+  };
+}
+
+async function handleApproveWorkflowGate(toolArgs = {}) {
+  const updated = withDataLock(() => {
+    const reg = ensureRegistry();
+    const run = (reg.workflowRuns || []).find((r) => r.id === toolArgs.runId);
+    if (!run) return { error: `Workflow run not found: ${toolArgs.runId}` };
+    const task = (run.tasks || []).find((t) => t.id === toolArgs.taskId);
+    if (!task) return { error: `Task ${toolArgs.taskId} not found in ${toolArgs.runId}` };
+    if (toolArgs.decision === "reject") {
+      task.status = "failed";
+      task.deliverable = `老板驳回放行：${toolArgs.notes || "终止执行"}`;
+      run.status = "attention";
+      saveRegistry(reg);
+      return { launch: false };
+    }
+    task.gateApproved = true;
+    task.status = "pending";
+    if (toolArgs.notes) task.spec = `${task.spec}\n\n[老板放行批注] ${toolArgs.notes}`;
+    saveRegistry(reg);
+    return { launch: true };
+  });
+  if (updated.error) return { isError: true, content: [{ type: "text", text: updated.error }] };
+
+  const adv = updated.launch ? await advanceWorkflowRun(toolArgs.runId) : { launched: [], gated: [], allDone: false };
+  const snap = withDataLock(() => buildSnapshot());
+  const pendingUiSpawns = adv.launched.filter((x) => x.spawnedVia === "needs_ui_new_conversation");
+  return {
+    content: [{ type: "text", text: `Gate decision (${toolArgs.decision}) applied to ${toolArgs.runId}/${toolArgs.taskId}. Launched ${adv.launched.length} role conversation(s).` }],
+    structuredContent: { ...snap, workflowEvent: { runId: toolArgs.runId, launched: adv.launched, gated: adv.gated, pendingUiSpawns } },
+  };
+}
+
+async function handleReplyWorkerQuestion(toolArgs = {}) {
+  const check = withDataLock(() => {
+    const reg = ensureRegistry();
+    const run = (reg.workflowRuns || []).find((r) => r.id === toolArgs.runId);
+    if (!run) return { error: `Workflow run not found: ${toolArgs.runId}` };
+    const task = (run.tasks || []).find((t) => t.id === toolArgs.taskId);
+    if (!task) return { error: `Task ${toolArgs.taskId} not found in ${toolArgs.runId}` };
+    task.bossAnswers = task.bossAnswers || [];
+    task.bossAnswers.push({ question: task.pendingQuestion?.question || "", answer: toolArgs.answer, time: new Date().toISOString() });
+    task.pendingQuestion = null;
+    saveRegistry(reg);
+    return { ok: true };
+  });
+  if (check.error) return { isError: true, content: [{ type: "text", text: check.error }] };
+
+  const launchedNode = await launchWorkflowTaskNode(toolArgs.runId, toolArgs.taskId, String(toolArgs.answer || ""));
+  const snap = withDataLock(() => buildSnapshot());
+  const pendingUiSpawns = launchedNode.spawnedVia === "needs_ui_new_conversation" ? [launchedNode] : [];
+  return {
+    content: [{ type: "text", text: `Replied to ${toolArgs.runId}/${toolArgs.taskId} and resumed role execution.` }],
+    structuredContent: { ...snap, workflowEvent: { runId: toolArgs.runId, launched: [launchedNode], gated: [], pendingUiSpawns } },
+  };
 }
 
 async function handleAsyncRoleDispatch(name, toolArgs = {}) {
@@ -1427,6 +1878,30 @@ function handleToolCallLocked(name, toolArgs = {}) {
       content: [{ type: "text", text: `Meeting ${mid || "active"} dismissed! Minutes archived=${shouldArchive}, ${dispatched.length} attendees returned to workstations with new tasks.` }],
       structuredContent: buildSnapshot(),
     };
+  }
+
+  if (name === "worker_ask_boss") {
+    const run = (reg.workflowRuns || []).find((r) => r.id === toolArgs.runId);
+    if (!run) return { isError: true, content: [{ type: "text", text: `Workflow run not found: ${toolArgs.runId}` }] };
+    const task = (run.tasks || []).find((t) => t.id === toolArgs.taskId);
+    if (!task) return { isError: true, content: [{ type: "text", text: `Task ${toolArgs.taskId} not found in ${toolArgs.runId}` }] };
+    task.status = "asking_boss";
+    task.pendingQuestion = {
+      actor: toolArgs.actor,
+      question: String(toolArgs.question || "").trim(),
+      options: Array.isArray(toolArgs.options) ? toolArgs.options : [],
+      askedAt: now,
+    };
+    run.status = "awaiting_gate";
+    run.updatedAt = now;
+    const resolved = resolveActorTarget(reg, task.actor, run.projectId);
+    if (resolved) {
+      resolved.target.status = "blocked";
+      resolved.target.currentTask = `❓ 请示老板：${task.pendingQuestion.question.slice(0, 14)}`;
+      if (!resolved.isGlobal && resolved.proj) saveProject(resolved.proj);
+    }
+    saveRegistry(reg);
+    return { content: [{ type: "text", text: `Question from ${toolArgs.actor} queued in Boss Approval Inbox for ${run.id}/${task.id}.` }], structuredContent: buildSnapshot() };
   }
 
   if (name === "bind_actor_conversation") {

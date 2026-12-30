@@ -17,6 +17,12 @@
   .brand { display: flex; align-items: center; gap: 8px; font-weight: 800; font-size: 13px; color: var(--gold); }
   .badge { font-size: 11px; padding: 2px 7px; border-radius: 99px; background: #1e293b; border: 1px solid var(--border); color: var(--cyan); }
   .toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .wf-node { background: #0f172a; border: 1.5px solid #334155; border-radius: 8px; padding: 9px 11px; margin-bottom: 8px; font-size: 11px; }
+  .wf-node.st-running { border-color: #38bdf8; box-shadow: 0 0 0 1px rgba(56,189,248,0.25) inset; }
+  .wf-node.st-done { border-color: #22c55e; }
+  .wf-node.st-awaiting_gate, .wf-node.st-asking_boss { border-color: #facc15; background: #1c1917; }
+  .wf-node.st-failed { border-color: #ef4444; }
+  .wf-row-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
   button, select, input { font-family: inherit; font-size: 11px; border-radius: 6px; border: 1px solid var(--border); background: #1e293b; color: var(--text); padding: 4px 8px; cursor: pointer; }
   button:hover { border-color: var(--cyan); }
   button.primary { background: #2563eb; border-color: #3b82f6; color: #fff; font-weight: 700; }
@@ -97,8 +103,9 @@
     <button id="btnTrack" class="gold-btn" title="切换默认流程轨">🚀 热修快车道</button>
   </div>
   <div class="toolbar">
-    <input id="newProjInput" placeholder="输入新项目名 (如: 支付网关)" style="width:155px" />
+    <input id="newProjInput" placeholder="输入新项目名 (如: 支付网关)" style="width:140px" />
     <button id="btnNewProj" class="primary">➕ 立项</button>
+    <button id="btnWorkflow" class="success" title="Orca 风格多角色任务 DAG 自动流转编排">⚡ 业务编排</button>
     <button id="btnMeeting" class="gold-btn">🎙️ 日报会</button>
     <button id="btnAllHands" class="primary">🏛️ 会议模式</button>
     <button id="btnHireLead">➕ 招主管</button>
@@ -215,6 +222,41 @@
       <div id="ahHint" style="color:#94a3b8;font-size:11px;padding:16px 0;text-align:center;">
         先在上方点选想拉进 3F 会议室的成员，输入要布置的目标或任务，点击「拉人入座并开始讨论」—— 参会人会立刻进 3F 会议室围桌讨论、双喵记纪要并拆解每人待办，最后点「散会并回去干活」全员领命回工位开工！
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- Orca-Style Business Workflow DAG Orchestrator Modal -->
+<div class="modal-backdrop" id="wfModal" style="z-index:76;">
+  <div class="wb-modal" style="max-width:960px;border-color:#22c55e;">
+    <div class="wb-head">
+      <div class="wb-title" style="color:#4ade80;">⚡ Orca 风格多角色业务流转编排 (DAG · 独立对话并行执行 · 决策闸门)</div>
+      <button id="wfCloseBtn" class="danger">✖ 关闭</button>
+    </div>
+    <div class="wb-body">
+      <div style="background:#0f172a;border:1px solid #334155;border-radius:8px;padding:10px 12px;margin-bottom:12px;">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
+          <b style="color:#4ade80;font-size:12px;">🚀 发起新业务编排流：</b>
+          <select id="wfProjectSelect" style="padding:4px 8px;font-size:11px;"></select>
+          <span id="wfWorkspaceHint" style="font-size:10.5px;color:#94a3b8;"></span>
+        </div>
+        <div style="display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
+          <input id="wfGoalInput" placeholder="输入本次业务目标（如：全面诊断 SZMOM 现有架构缺陷，由产品与架构并行出改造方案并归档）" style="flex:1;min-width:260px;padding:6px 9px;font-size:11.5px;" />
+          <select id="wfTemplateSelect" style="padding:6px 8px;font-size:11px;">
+            <option value="arch-diag">🧭 模板1：总监诊断 → [闸门] → 产品+架构并行 → 文控归档</option>
+            <option value="parallel-audit">🔍 模板2：总监+碳喵并行体检 → 氖喵统筹行动计划</option>
+            <option value="full-delivery">🚀 模板3：产品拆解 → 架构+设计并行 → [闸门]碳喵评审 → 文控归档</option>
+          </select>
+          <button id="wfLaunchBtn" class="success">⚡ 启动业务编排流</button>
+        </div>
+        <div id="wfTemplatePreview" style="font-size:10.5px;color:#94a3b8;line-height:1.5;"></div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <b style="color:#facc15;font-size:12px;">📊 实时业务编排看板（每个节点独立 Antigravity 对话 · 上游交活自动流转下游）</b>
+        <button id="wfRefreshBtn" style="font-size:10.5px;">🔄 同步最新对话状态</button>
+      </div>
+      <div id="wfRunsContainer"></div>
     </div>
   </div>
 </div>
@@ -857,6 +899,12 @@
   function renderInbox() {
     const list = document.getElementById("inboxList");
     const items = [];
+    for (const run of state.workflowRuns || []) {
+      for (const t of run.tasks || []) {
+        if (t.status === "awaiting_gate") items.push({ kind: "wf_gate", run, t });
+        else if (t.status === "asking_boss" && t.pendingQuestion) items.push({ kind: "wf_question", run, t });
+      }
+    }
     for (const p of state.projects) {
       for (const acc of p.acceptanceChecklist || []) {
         if (acc.status === "pending_boss") items.push({ kind: "accept", p, acc });
@@ -865,12 +913,35 @@
       if (unread) items.push({ kind: "report", p, dr: unread });
     }
     document.getElementById("inboxCount").textContent = items.length;
-    if (items.length === 0) { list.innerHTML = `<div class="meta-line">所有项目日报均已审阅，老大请喝茶 ☕</div>`; return; }
+    if (items.length === 0) { list.innerHTML = `<div class="meta-line">所有审批与编排闸门已清零，老大请喝茶 ☕</div>`; return; }
     list.innerHTML = "";
     for (const it of items) {
       const div = document.createElement("div"); div.className = "inbox-item";
       const row = document.createElement("div"); row.className = "action-row";
-      if (it.kind === "accept") {
+      if (it.kind === "wf_gate") {
+        div.innerHTML = `<div class="i-title">🚪 编排闸门 · [${esc(it.run.id)}/${esc(it.t.id)}] ${esc(it.t.title)}</div><div>下游角色：<b>${esc(it.t.actorLabel || it.t.actor)}</b> (${esc(it.t.model || "pro")}) · 上游已交活，请老板拍板放行！</div>`;
+        const bOk = document.createElement("button"); bOk.className = "success"; bOk.textContent = "✅ 批准放行";
+        bOk.onclick = async () => { await handleWorkflowGateAction(it.run.id, it.t.id, "approve"); };
+        const bNo = document.createElement("button"); bNo.className = "danger"; bNo.textContent = "✖ 驳回";
+        bNo.onclick = async () => { await handleWorkflowGateAction(it.run.id, it.t.id, "reject"); };
+        const bView = document.createElement("button"); bView.className = "primary"; bView.textContent = "⚡ 看编排";
+        bView.onclick = () => openWorkflowModal();
+        row.append(bOk, bNo, bView);
+      } else if (it.kind === "wf_question") {
+        div.innerHTML = `<div class="i-title">❓ 角色请示 · [${esc(it.run.id)}/${esc(it.t.id)}] ${esc(it.t.actorLabel || it.t.actor)}</div><div>${esc(it.t.pendingQuestion.question)}</div>`;
+        const opts = it.t.pendingQuestion.options || [];
+        for (const opt of opts.slice(0, 3)) {
+          const bOpt = document.createElement("button"); bOpt.className = "gold-btn"; bOpt.textContent = opt;
+          bOpt.onclick = async () => { await handleWorkflowReplyAction(it.run.id, it.t.id, opt); };
+          row.appendChild(bOpt);
+        }
+        const bReply = document.createElement("button"); bReply.className = "primary"; bReply.textContent = "✍️ 自定义批复";
+        bReply.onclick = async () => {
+          const ans = await showPromptDialog(it.t.pendingQuestion.question, "", `👑 批复 ${it.t.actorLabel || it.t.actor}`);
+          if (ans && ans.trim()) await handleWorkflowReplyAction(it.run.id, it.t.id, ans.trim());
+        };
+        row.appendChild(bReply);
+      } else if (it.kind === "accept") {
         div.innerHTML = `<div class="i-title">✅ 待老大验收 · ${esc(it.p.title)} (${esc(it.acc.reqId)})</div><div>${esc(it.acc.title)}<br><span style="color:#86efac">🧪 测试部OK → 🔍碳喵OK → 🦺氖喵OK</span></div>`;
         const bOpen = document.createElement("button"); bOpen.className = "primary"; bOpen.textContent = "🖥️ 看验收单";
         bOpen.onclick = () => openWorkbench(it.p.id, "accept");
@@ -1428,6 +1499,8 @@
     if (snap.carbonQa) state.carbon = { ...state.carbon, ...snap.carbonQa };
     if (snap.director) state.director = { ...state.director, ...snap.director };
     if (snap.docControl) state.docControl = { ...state.docControl, ...snap.docControl };
+    if (Array.isArray(snap.workflowRuns)) state.workflowRuns = snap.workflowRuns;
+    if (document.getElementById("wfModal")?.classList.contains("open")) renderWorkflowBoard();
     if (snap.activeMeeting === null) {
       state.activeMeeting = null;
     } else if (snap.activeMeeting && Array.isArray(snap.activeMeeting.attendees)) {
@@ -2582,6 +2655,218 @@
     deptPage = Math.max(0, Math.ceil(p.departments.length / 8) - 1);
     selectedEntity = { kind: "dept", projectId: p.id, deptId: nid };
     spawnFloatText(400, 180, `🎉 新主管 [${rName}] 已上岗！`, "#22c55e");
+    refreshUI();
+  };
+
+  // === Orca-Style Visual Workflow DAG Orchestrator ===
+  function buildWorkflowTemplateTasks(tplKey, proj, goal) {
+    const deptIds = new Set((proj?.departments || []).map((d) => d.id));
+    const pickDept = (preferred, fallback = "neon") => {
+      for (const id of preferred) if (deptIds.has(id)) return id;
+      return (proj?.departments?.[0]?.id) || fallback;
+    };
+    const prodActor = pickDept(["product", "neon"], "neon");
+    const archActor = pickDept(["architect", "backend", "neon"], "neon");
+    const desActor = pickDept(["design", "frontend", "product"], prodActor);
+    const g = goal || `全面推进 ${proj?.title || "项目"} 的架构设计与交付`;
+
+    if (tplKey === "parallel-audit") {
+      return [
+        { id: "T1", title: "战略总监：大局与架构缺陷诊断", actor: "director", model: "pro", dependsOn: [], requireGate: false, spec: `基于项目物理目录真实代码，围绕「${g}」输出战略大方向判断、核心设计缺陷清单与优先级建议。` },
+        { id: "T2", title: "碳喵：风控/安全/代码质量体检", actor: "carbon", model: "pro", dependsOn: [], requireGate: false, spec: `并行对项目代码执行安全边界、技术债与潜在高危缺陷审计，列出可复现证据。` },
+        { id: "T3", title: "氖喵：汇总双路体检并制定落地方案", actor: "neon", model: "pro", dependsOn: ["T1", "T2"], requireGate: true, spec: `综合战略总监与碳喵的两路报告，整理阶段改造排期、外包分工计划并呈报老板拍板。` },
+      ];
+    }
+    if (tplKey === "full-delivery") {
+      return [
+        { id: "T1", title: "产品拆解：目标范围与验收标准", actor: prodActor, model: "pro", dependsOn: [], requireGate: false, spec: `针对「${g}」调研现状并输出 P0/P1 需求清单与明确验收标准。` },
+        { id: "T2", title: "架构设计：模块边界与改造蓝图", actor: archActor, model: "pro", dependsOn: ["T1"], requireGate: false, spec: `结合上游产品需求与真实代码结构，输出核心架构设计、数据模型与接口改造方案。` },
+        { id: "T3", title: "设计方案：交互与视觉体验规范", actor: desActor, model: "flash", dependsOn: ["T1"], requireGate: false, spec: `结合上游产品需求，输出关键页面交互流程与视觉体验优化方案。` },
+        { id: "T4", title: "碳喵评审：架构与风控闸门把关", actor: "carbon", model: "pro", dependsOn: ["T2", "T3"], requireGate: true, spec: `复核架构与设计产出的一致性、边界风险与回滚策略，出具评审结论。` },
+        { id: "T5", title: "文控归档：沉淀受控版本文档 (SSOT)", actor: "docControl", model: "flash", dependsOn: ["T4"], requireGate: false, spec: `汇总全部上游产出为标准受控文档并调用 publish_project_doc 登记归档。` },
+      ];
+    }
+    // Default: arch-diag
+    return [
+      { id: "T1", title: "战略总监：实读代码诊断方向与缺陷", actor: "director", model: "pro", dependsOn: [], requireGate: false, spec: `请实读项目物理目录代码，围绕「${g}」评估当前设计的核心缺陷、演进大方向与 ROI 权衡。` },
+      { id: "T2", title: "产品主管：按诊断输出目标需求蓝图", actor: prodActor, model: "pro", dependsOn: ["T1"], requireGate: true, spec: `承接战略总监的诊断结论，输出改造后的核心业务流程、P0 需求拆解与验收标准。` },
+      { id: "T3", title: "架构主管：并行输出重构与接口方案", actor: archActor, model: "pro", dependsOn: ["T1"], requireGate: true, spec: `承接战略总监的缺陷清单，输出具体可落地的系统架构重构方案、模块划分与风险控制。` },
+      { id: "T4", title: "文控专员：汇总归档架构与需求受控文档", actor: "docControl", model: "flash", dependsOn: ["T2", "T3"], requireGate: false, spec: `整理总监诊断、产品蓝图与架构方案为统一受控文档，并调用 publish_project_doc 登记归档。` },
+    ];
+  }
+
+  async function spawnPendingUiWorkflowNodes(pendingUiSpawns = []) {
+    if (!Array.isArray(pendingUiSpawns) || pendingUiSpawns.length === 0) return;
+    if (!hostCapabilities || !hostCapabilities.message) return;
+    for (const node of pendingUiSpawns) {
+      try {
+        const msgRes = await sendHostRequest("ui/message", {
+          role: "user",
+          content: [{ type: "text", text: node.prompt }],
+          _meta: { "com.google.antigravity/message": { target: "new" } },
+        }, 12000);
+        const convId = msgRes?._meta?.["com.google.antigravity/message"]?.conversationId;
+        if (convId) {
+          await callHostTool("bind_actor_conversation", {
+            actor: node.actor,
+            projectId: node.projectId || undefined,
+            conversationId: convId,
+            model: node.model,
+            task: `[${node.runId}/${node.taskId}] ${node.title}`,
+            title: node.title,
+            fromActor: `workflow:${node.runId}`,
+          });
+        }
+      } catch (err) {
+        showToast(`⚠️ 节点 ${node.taskId} 后台启动失败：${err.message}`);
+      }
+    }
+  }
+
+  async function handleWorkflowGateAction(runId, taskId, decision) {
+    const res = await callHostTool("approve_workflow_gate", { runId, taskId, decision });
+    const ev = res?.structuredContent?.workflowEvent;
+    if (ev?.pendingUiSpawns?.length) await spawnPendingUiWorkflowNodes(ev.pendingUiSpawns);
+    showToast(decision === "reject" ? `✖ 已驳回节点 ${runId}/${taskId}` : `✅ 已放行 ${runId}/${taskId}，下游角色独立对话已启动！`);
+    renderWorkflowBoard();
+    refreshUI();
+  }
+
+  async function handleWorkflowReplyAction(runId, taskId, answer) {
+    const res = await callHostTool("reply_worker_question", { runId, taskId, answer });
+    const ev = res?.structuredContent?.workflowEvent;
+    if (ev?.pendingUiSpawns?.length) await spawnPendingUiWorkflowNodes(ev.pendingUiSpawns);
+    showToast(`👑 已批复 ${runId}/${taskId}，角色已恢复执行！`);
+    renderWorkflowBoard();
+    refreshUI();
+  }
+
+  function renderWorkflowTemplatePreview() {
+    const selP = document.getElementById("wfProjectSelect");
+    const proj = state.projects.find((p) => p.id === selP?.value) || activeProjects()[0] || state.projects[0];
+    const hint = document.getElementById("wfWorkspaceHint");
+    if (hint) hint.textContent = proj ? `📂 绑定路径：${proj.workspacePath || "(未绑定，建议先点 2F 绑路径)"}` : "请先立项一个项目";
+    const tplKey = document.getElementById("wfTemplateSelect")?.value || "arch-diag";
+    const tasks = buildWorkflowTemplateTasks(tplKey, proj, document.getElementById("wfGoalInput")?.value?.trim() || "");
+    const prev = document.getElementById("wfTemplatePreview");
+    if (prev) {
+      prev.innerHTML = tasks.map((t) =>
+        `<span class="tool-chip" style="color:#e2e8f0;border-color:${t.requireGate ? "#facc15" : "#334155"};">${esc(t.id)} · ${esc(t.actor)}(${esc(t.model)})${t.dependsOn.length ? " ← " + esc(t.dependsOn.join("+")) : ""}${t.requireGate ? " 🚪闸门" : ""}</span>`
+      ).join(" ");
+    }
+  }
+
+  function renderWorkflowBoard() {
+    const container = document.getElementById("wfRunsContainer");
+    if (!container) return;
+    const runs = state.workflowRuns || [];
+    if (runs.length === 0) {
+      container.innerHTML = `<div style="text-align:center;color:#94a3b8;padding:24px 0;font-size:11.5px;">暂无运行中的业务编排流 —— 在上方选好项目与模板，输入业务目标点击「⚡ 启动业务编排流」，系统将按 DAG 自动为每个角色开启独立真实对话并流转产出！</div>`;
+      return;
+    }
+    container.innerHTML = "";
+    for (const run of runs) {
+      const wrap = document.createElement("div");
+      wrap.style.cssText = "background:#0b1224;border:1px solid #334155;border-radius:10px;padding:10px 12px;margin-bottom:12px;";
+      const doneCnt = (run.tasks || []).filter((t) => t.status === "done").length;
+      const runBadgeCol = run.status === "completed" ? "tag-green" : run.status === "awaiting_gate" ? "tag-orange" : run.status === "attention" ? "tag-red" : "tag-blue";
+      wrap.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <div><b style="color:#facc15;font-size:12.5px;">⚡ ${esc(run.id)} · ${esc(run.title)}</b> <span style="color:#94a3b8;font-size:10.5px;">(${esc(run.projectTitle || run.projectId)} · 📂 ${esc(run.workspacePath || "未绑定")})</span></div>
+          <div><span class="tag ${runBadgeCol}">${esc(run.status)} (${doneCnt}/${(run.tasks || []).length})</span></div>
+        </div>
+        <div style="font-size:11px;color:#cbd5e1;margin-bottom:8px;">🎯 目标：${esc(run.goal)}</div>`;
+
+      for (const t of run.tasks || []) {
+        const node = document.createElement("div");
+        node.className = `wf-node st-${t.status || "pending"}`;
+        const stMap = { pending: "⏳ 等待上游", running: "🟢 独立对话执行中", awaiting_gate: "🚪 待老板拍板放行", asking_boss: "❓ 角色请示老板", done: "✅ 已交活", failed: "❌ 失败/驳回" };
+        const tel = t.liveTelemetry;
+        const toolsHtml = (tel?.recentTools || []).slice(0, 4).map((x) => `<span class="tool-chip">🔧 ${esc(x.name)}</span>`).join("");
+        const lastThink = tel?.thinkingSteps?.[0]?.text ? `<div style="margin-top:4px;font-size:10px;color:#93c5fd;">🧠 最新思考：${esc(tel.thinkingSteps[0].text.slice(0, 160))}…</div>` : "";
+        const delivHtml = t.deliverable ? `<div style="margin-top:5px;padding:5px 7px;background:#052e16;border:1px solid #15803d;border-radius:5px;font-size:10.5px;color:#bbf7d0;">📦 <b>交活产出：</b>${esc(t.deliverable.slice(0, 320))}</div>` : "";
+        const qHtml = (t.status === "asking_boss" && t.pendingQuestion) ? `<div style="margin-top:5px;padding:5px 7px;background:#451a03;border:1px solid #f59e0b;border-radius:5px;font-size:10.5px;color:#fef3c7;">❓ <b>请示问题：</b>${esc(t.pendingQuestion.question)}</div>` : "";
+
+        node.innerHTML = `
+          <div class="wf-row-top">
+            <div><b style="color:#fde047;">[${esc(t.id)}] ${esc(t.title)}</b> · <span class="tag tag-blue">${esc(t.actorLabel || t.actor)}</span> <span class="tag tag-gray">${esc(t.model || "pro")}</span> ${t.dependsOn?.length ? `<span style="color:#94a3b8;font-size:10px;">← 依赖 ${esc(t.dependsOn.join(", "))}</span>` : `<span style="color:#4ade80;font-size:10px;">● 起点节点</span>`}</div>
+            <div><span style="font-size:10.5px;font-weight:700;">${stMap[t.status] || esc(t.status)}</span> ${t.conversationId ? `<code style="font-size:9.5px;color:#60a5fa;margin-left:6px;">💬 ${esc(t.conversationId.slice(0, 8))}</code>` : ""}</div>
+          </div>
+          <div style="font-size:10.5px;color:#94a3b8;">${esc(t.spec)}</div>
+          ${toolsHtml ? `<div style="margin-top:3px;">${toolsHtml}</div>` : ""}
+          ${lastThink}
+          ${qHtml}
+          ${delivHtml}`;
+
+        const actRow = document.createElement("div");
+        actRow.className = "action-row";
+        if (t.status === "awaiting_gate") {
+          const bApprove = document.createElement("button"); bApprove.className = "success"; bApprove.textContent = "✅ 批准放行（开启下游独立对话）";
+          bApprove.onclick = () => handleWorkflowGateAction(run.id, t.id, "approve");
+          const bReject = document.createElement("button"); bReject.className = "danger"; bReject.textContent = "✖ 驳回";
+          bReject.onclick = () => handleWorkflowGateAction(run.id, t.id, "reject");
+          actRow.append(bApprove, bReject);
+        } else if (t.status === "asking_boss" && t.pendingQuestion) {
+          for (const opt of (t.pendingQuestion.options || []).slice(0, 3)) {
+            const bOpt = document.createElement("button"); bOpt.className = "gold-btn"; bOpt.textContent = opt;
+            bOpt.onclick = () => handleWorkflowReplyAction(run.id, t.id, opt);
+            actRow.appendChild(bOpt);
+          }
+          const bCustom = document.createElement("button"); bCustom.className = "primary"; bCustom.textContent = "✍️ 输入批复并恢复";
+          bCustom.onclick = async () => {
+            const ans = await showPromptDialog(t.pendingQuestion.question, "", `👑 批复 ${t.actorLabel || t.actor}`);
+            if (ans && ans.trim()) await handleWorkflowReplyAction(run.id, t.id, ans.trim());
+          };
+          actRow.appendChild(bCustom);
+        } else if (t.status === "failed") {
+          const bRetry = document.createElement("button"); bRetry.className = "orange-btn"; bRetry.textContent = "🔁 重试此节点";
+          bRetry.onclick = () => handleWorkflowGateAction(run.id, t.id, "retry");
+          actRow.appendChild(bRetry);
+        }
+        if (actRow.childElementCount > 0) node.appendChild(actRow);
+        wrap.appendChild(node);
+      }
+      container.appendChild(wrap);
+    }
+  }
+
+  function openWorkflowModal() {
+    const sel = document.getElementById("wfProjectSelect");
+    if (sel) {
+      sel.innerHTML = state.projects.map((p) => `<option value="${esc(p.id)}">${esc(p.title)} (${esc(p.id)})</option>`).join("");
+      if (active2FProjectId && state.projects.some((p) => p.id === active2FProjectId)) sel.value = active2FProjectId;
+    }
+    renderWorkflowTemplatePreview();
+    renderWorkflowBoard();
+    document.getElementById("wfModal").classList.add("open");
+  }
+
+  document.getElementById("btnWorkflow").onclick = openWorkflowModal;
+  document.getElementById("wfCloseBtn").onclick = () => document.getElementById("wfModal").classList.remove("open");
+  document.getElementById("wfModal").onclick = (e) => { if (e.target.id === "wfModal") document.getElementById("wfModal").classList.remove("open"); };
+  document.getElementById("wfProjectSelect").onchange = renderWorkflowTemplatePreview;
+  document.getElementById("wfTemplateSelect").onchange = renderWorkflowTemplatePreview;
+  document.getElementById("wfRefreshBtn").onclick = async () => { await callHostTool("sync_agent_conversations", {}); renderWorkflowBoard(); showToast("🔄 已同步所有独立对话状态"); };
+  document.getElementById("wfLaunchBtn").onclick = async () => {
+    const pid = document.getElementById("wfProjectSelect").value;
+    const proj = state.projects.find((p) => p.id === pid);
+    if (!proj) { showToast("请先立项一个项目再发起业务编排！"); return; }
+    const goal = document.getElementById("wfGoalInput").value.trim() || `围绕 ${proj.title} 执行多角色架构诊断与改造流转`;
+    const tplKey = document.getElementById("wfTemplateSelect").value || "arch-diag";
+    const tplNames = { "arch-diag": "架构诊断与并行设计流", "parallel-audit": "双路并行全面体检流", "full-delivery": "需求端到端交付流" };
+    const tasks = buildWorkflowTemplateTasks(tplKey, proj, goal);
+    const res = await callHostTool("create_workflow_run", {
+      projectId: proj.id,
+      title: `${proj.title} · ${tplNames[tplKey] || "业务编排流"}`,
+      goal,
+      tasks,
+      autoStart: true,
+    });
+    const ev = res?.structuredContent?.workflowEvent;
+    if (ev?.pendingUiSpawns?.length) await spawnPendingUiWorkflowNodes(ev.pendingUiSpawns);
+    document.getElementById("wfGoalInput").value = "";
+    showToast(`⚡ 已启动业务编排流 ${ev?.runId || ""}，起点角色独立对话已并行开跑！`);
+    renderWorkflowBoard();
     refreshUI();
   };
 

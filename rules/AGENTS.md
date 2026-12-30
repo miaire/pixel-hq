@@ -23,7 +23,10 @@ Pixel HQ is a **multi-conversation distributed agent orchestration system** — 
 2. **Cross-Role Task Handoff Chain (`handoff_role_task`)**:
    - When an upstream role finishes analysis/planning/coding and needs to route work downstream (e.g., `director -> architect -> contractor -> carbon -> docControl`), call `handoff_role_task(projectId, fromActor, toActor, task, handoffContext, model)`.
    - If `handoff_role_task` returns `spawnedVia: "needs_ui_new_conversation"` (because the MCP server process lacks `ANTIGRAVITY_LS_ADDRESS`), you MAY spawn the downstream role's independent conversation directly via Antigravity's `ConversationService/CreateConversation` API (see the `conversations` skill) using the returned `prompt`, `title`, and `model`, then call `bind_actor_conversation(actor: toActor, projectId, conversationId, model, task, fromActor)` so Pixel Tower HQ tracks it live.
-3. **Real-Time Status, Thinking & Tool Telemetry**:
+3. **Orca-Style Business Workflow DAG (`create_workflow_run` / `complete_workflow_task` / `approve_workflow_gate` / `worker_ask_boss` / `reply_worker_question`)**:
+   - Complex multi-role work runs as a Task DAG (`WF-xxx`): root nodes launch independent per-role conversations in parallel; when a worker finishes and calls `complete_workflow_task(runId, taskId, outcome, deliverable, artifacts)`, its deliverable is automatically injected into downstream nodes, which auto-launch in parallel (or pause at a Boss Decision Gate `awaiting_gate` until `approve_workflow_gate`).
+   - If a worker hits a blocking Boss decision, it calls `worker_ask_boss(runId, taskId, actor, question, options)` and stops; once the Boss answers via `reply_worker_question`, execution automatically resumes.
+4. **Real-Time Status, Thinking & Tool Telemetry**:
    - Pixel Tower HQ automatically reads each bound `conversationId`'s live `runState` (`sync_agent_conversations`) and real `transcript.jsonl` (`thinking`, `tool_calls`, `model`, `tokens`, `latestReply`).
    - Call `report_agent_thought(actor, projectId?, status, phase, currentTask, thought)` at major milestones (`start`, `finding`, `complete`) for crisp executive highlights.
 

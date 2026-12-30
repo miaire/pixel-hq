@@ -23,9 +23,16 @@ const dataDir = path.join(tmpDir, "data");
 
 function runMcpSequence(messages) {
   const input = messages.map((m) => JSON.stringify(m)).join("\n") + "\n";
+  // Strip Antigravity LS env vars so automated tests NEVER spawn real live conversations!
+  const isolatedEnv = { ...process.env };
+  delete isolatedEnv.ANTIGRAVITY_LS_ADDRESS;
+  delete isolatedEnv.ANTIGRAVITY_CSRF_TOKEN;
+  delete isolatedEnv.ANTIGRAVITY_PROJECT_ID;
+  delete isolatedEnv.ANTIGRAVITY_CONVERSATION_ID;
   const res = spawnSync(process.execPath, [path.join(ROOT, "scripts", "office-mcp-server.mjs"), "--data-dir", dataDir], {
     input,
     encoding: "utf8",
+    env: isolatedEnv,
     timeout: 15000,
   });
   assert.equal(res.status, 0, `MCP server exited with ${res.status}: ${res.stderr}`);
@@ -107,6 +114,39 @@ try {
   assert.equal(reviewReplies[6].result.structuredContent.handoffs[0].fromActor, "director");
   assert.equal(reviewReplies[6].result.structuredContent.handoffs[0].toActor, "lead-ai");
   assert.equal(reviewReplies[7].result.isError, undefined, "sync_agent_conversations must succeed");
+  // Orca-style Workflow DAG tests (parallel fan-out, ask/reply, Boss Decision Gate, cycle check)
+  const wfReplies = runMcpSequence([
+    { jsonrpc: "2.0", id: 30, method: "tools/call", params: { name: "create_workflow_run", arguments: {
+      projectId: "proj-alpha",
+      title: "Cycle Test",
+      tasks: [
+        { id: "A", title: "A", actor: "director", spec: "A", dependsOn: ["B"] },
+        { id: "B", title: "B", actor: "lead-ai", spec: "B", dependsOn: ["A"] },
+      ],
+    } } },
+    { jsonrpc: "2.0", id: 31, method: "tools/call", params: { name: "create_workflow_run", arguments: {
+      projectId: "proj-alpha",
+      title: "SZMOM Arch Pipeline",
+      goal: "Diagnose and redesign",
+      tasks: [
+        { id: "T1", title: "Director Diagnosis", actor: "director", model: "pro", spec: "Diagnose arch", dependsOn: [] },
+        { id: "T2", title: "Arch Redesign", actor: "lead-ai", model: "pro", spec: "Redesign", dependsOn: ["T1"], requireGate: true },
+        { id: "T3", title: "Doc Archive", actor: "docControl", model: "flash", spec: "Archive", dependsOn: ["T2"] },
+      ],
+    } } },
+    { jsonrpc: "2.0", id: 32, method: "tools/call", params: { name: "worker_ask_boss", arguments: { runId: "WF-001", taskId: "T1", actor: "director", question: "优先重构网关还是先拆模块？", options: ["先拆模块", "先重构网关"] } } },
+    { jsonrpc: "2.0", id: 33, method: "tools/call", params: { name: "reply_worker_question", arguments: { runId: "WF-001", taskId: "T1", answer: "先拆模块" } } },
+    { jsonrpc: "2.0", id: 34, method: "tools/call", params: { name: "complete_workflow_task", arguments: { runId: "WF-001", taskId: "T1", outcome: "succeeded", deliverable: "诊断结论：先解耦核心域模块。" } } },
+    { jsonrpc: "2.0", id: 35, method: "tools/call", params: { name: "approve_workflow_gate", arguments: { runId: "WF-001", taskId: "T2", decision: "approve", notes: "同意按解耦方案推进" } } },
+  ]);
+  assert.equal(wfReplies[0].result.isError, true, "DAG cycle must be rejected");
+  assert.equal(wfReplies[1].result.structuredContent.workflowRuns[0].tasks[0].status, "running", "Root T1 must auto-launch");
+  assert.equal(wfReplies[2].result.structuredContent.workflowRuns[0].tasks[0].status, "asking_boss", "worker_ask_boss must pause T1");
+  assert.equal(wfReplies[3].result.structuredContent.workflowRuns[0].tasks[0].status, "running", "reply_worker_question must resume T1");
+  assert.equal(wfReplies[4].result.structuredContent.workflowRuns[0].tasks[0].status, "done", "T1 must settle as done");
+  assert.equal(wfReplies[4].result.structuredContent.workflowRuns[0].tasks[1].status, "awaiting_gate", "Gated T2 must wait for Boss approval");
+  assert.equal(wfReplies[5].result.structuredContent.workflowRuns[0].tasks[1].status, "running", "Approving gate must launch T2");
+
   // Restore original workspacePath for hook tests below
   runMcpSequence([
     { jsonrpc: "2.0", id: 28, method: "tools/call", params: { name: "update_project_workspace", arguments: { projectId: "proj-alpha", workspacePath: "C:\\Workspace\\Alpha" } } },
