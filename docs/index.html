@@ -979,7 +979,7 @@
     const isWrite = name !== "get_hq_state" && name !== "open_pixel_office";
     if (isWrite) inFlightWrites++;
     return new Promise((resolve) => {
-      const id = `mcp-${mcpReqId++}`;
+      const id = ++mcpReqId;
       const done = (res) => {
         if (isWrite) inFlightWrites = Math.max(0, inFlightWrites - 1);
         resolve(res);
@@ -1054,7 +1054,7 @@
       return;
     }
     // Complete SEP-1865 ui/initialize handshake before calling server tools
-    if (data.id === "init-1" && data.result) {
+    if (data.id === 1 && data.result) {
       hostConnected = true;
       applyHostContext(data.result.hostContext);
       postMcp({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} });
@@ -1063,9 +1063,18 @@
       callHostTool("get_hq_state", {});
       return;
     }
-    if (data.id && pendingMcp.has(data.id)) {
+    if (data.id !== undefined && data.id !== null && pendingMcp.has(data.id)) {
       const fn = pendingMcp.get(data.id);
       pendingMcp.delete(data.id);
+      if (data.error) {
+        showToast(`⚠️ MCP 调用失败：${data.error.message || JSON.stringify(data.error)}`);
+        fn(null);
+        return;
+      }
+      if (data.result?.isError) {
+        const errTxt = data.result?.content?.[0]?.text || "操作失败";
+        showToast(`⚠️ ${errTxt}`);
+      }
       fn(data.result || null);
       if (data.result?.structuredContent) mergeHostSnapshot(data.result.structuredContent);
       return;
@@ -1082,7 +1091,7 @@
     if (window.parent && window.parent !== window) {
       postMcp({
         jsonrpc: "2.0",
-        id: "init-1",
+        id: 1,
         method: "ui/initialize",
         params: {
           protocolVersion: "2026-01-26",
@@ -1386,9 +1395,14 @@
         ctx.fillStyle = "#162038"; ctx.fillRect(20, 48, 760, 444);
         ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 2; ctx.strokeRect(20, 48, 760, 444);
         ctx.fillStyle = "#fde047"; setFont(14, true); ctx.textAlign = "center";
-        ctx.fillText("🏢 当前 2F 研发层暂无在研项目", 400, 240);
+        ctx.fillText("🏢 当前 2F 研发层暂无在研项目", 400, 226);
         ctx.fillStyle = "#94a3b8"; setFont(11, false);
-        ctx.fillText("在顶部输入框输入项目名点击「➕ 立项」，或在对话中运行 /boss-order 启动新项目", 400, 270);
+        ctx.fillText("点击下方按钮或顶栏「➕ 立项」，或在对话中运行 /boss-order 启动新项目", 400, 256);
+        ctx.fillStyle = "#2563eb"; ctx.fillRect(305, 276, 190, 34);
+        ctx.strokeStyle = "#60a5fa"; ctx.lineWidth = 2; ctx.strokeRect(305, 276, 190, 34);
+        ctx.fillStyle = "#ffffff"; setFont(12, true);
+        ctx.fillText("➕ 立即立项新项目", 400, 298);
+        hitRegions.push({ x: 305, y: 276, w: 190, h: 34, triggerNewProj: true });
       } else {
         // Open Workbench button on top-right
         ctx.fillStyle = "#854d0e"; ctx.fillRect(634, 8, 146, 22); ctx.strokeStyle = "#facc15"; ctx.strokeRect(634, 8, 146, 22);
@@ -1743,6 +1757,7 @@
         if (h.mPageDelta) { maintPage = Math.max(0, maintPage + h.mPageDelta); return; }
         if (h.hofPageDelta) { hofPage = Math.max(0, hofPage + h.hofPageDelta); return; }
         if (h.select2F) { active2FProjectId = h.select2F; contractorPage = 0; deptPage = 0; return; }
+        if (h.triggerNewProj) { createNewProjectInteractive(); return; }
         if (h.coffeeParty) { treatFloorCoffee(); return; }
         if (h.entity) { selectedEntity = h.entity; renderInspector(); return; }
       }
@@ -1753,22 +1768,38 @@
   document.getElementById("wbModal").onclick = (e) => { if (e.target.id === "wbModal") closeWorkbench(); };
   document.querySelectorAll("#wbTabs .wb-tab").forEach((b) => b.onclick = () => { wbTab = b.dataset.tab; renderWorkbench(); });
 
-  document.getElementById("btnNewProj").onclick = () => {
-    const inp = document.getElementById("newProjInput"); const v = inp.value.trim(); if (!v) return; inp.value = "";
+  async function createNewProjectInteractive() {
+    const inp = document.getElementById("newProjInput");
+    let v = inp ? inp.value.trim() : "";
+    if (!v) {
+      const asked = await showPromptDialog("请输入要立项的新项目名称（例如：支付网关 / AI 客服中台）：", "", "➕ 立项新项目");
+      if (!asked || !asked.trim()) return;
+      v = asked.trim();
+    } else if (inp) {
+      inp.value = "";
+    }
     const id = `proj-${Date.now().toString(36).slice(-4)}`;
+    const title = v.slice(0, 18);
     state.projects.unshift({
-      id, title: v.slice(0, 18), version: "v0.1.0", phase: "executing", health: "green",
+      id, title, version: "v0.1.0", phase: "executing", health: "green",
       workspacePath: `/workspace/${id}`,
-      departments: DEPTS_TEMPLATE.map((d) => ({ ...d, status: "idle", progress: 0, currentTask: "待派发外包", logs: [`[init] 接手 ${v}`] })),
+      departments: DEPTS_TEMPLATE.map((d) => ({ ...d, status: "idle", progress: 0, currentTask: "待派发外包", logs: [`[init] 接手 ${title}`] })),
       contractors: [],
       gantt: [{ name: "需求拆解 & 排期", owner: "产品经理", start: 0, span: 30, pct: 25, color: "#38bdf8" }],
-      requirements: [{ id: "REQ-001", title: `${v} 核心 MVP 交付`, priority: "P0", status: "in_progress", owner: "包工头氖喵", version: "v0.1.0", createdAt: new Date().toISOString().slice(0, 10) }],
+      requirements: [{ id: "REQ-001", title: `${title} 核心 MVP 交付`, priority: "P0", status: "in_progress", owner: "包工头氖喵", version: "v0.1.0", createdAt: new Date().toISOString().slice(0, 10) }],
       bugs: [], decisions: [], docs: [], qaQueue: [], acceptanceChecklist: [],
-      dailyReports: [{ id: `dr-${id}`, date: new Date().toISOString().slice(0, 10), author: `${v} · 项目经理`, completed: ["完成立项与工作台初始化"], inProgress: ["拆解外包工单中"], tomorrowPlan: ["雇佣首批外包开工"], blockers: [], carbonQaNote: "碳喵质检：新项目路径围栏已就绪 🟢。", bossStatus: "unread" }]
+      dailyReports: [{ id: `dr-${id}`, date: new Date().toISOString().slice(0, 10), author: `${title} · 项目经理`, completed: ["完成立项与工作台初始化"], inProgress: ["拆解外包工单中"], tomorrowPlan: ["雇佣首批外包开工"], blockers: [], carbonQaNote: "碳喵质检：新项目路径围栏已就绪 🟢。", bossStatus: "unread" }]
     });
-    callHostTool("create_project", { projectId: id, title: v.slice(0, 18), objective: `${v} 核心 MVP 交付` });
-    active2FProjectId = id; currentFloor = "2F"; deptPage = 0; contractorPage = 0; refreshUI();
-  };
+    active2FProjectId = id; currentFloor = "2F"; deptPage = 0; contractorPage = 0;
+    spawnFloatText(400, 180, `🏢 已立项「${title}」！`, "#22c55e");
+    showToast(`🏢 已立项「${title}」，进入 2F 研发层！`);
+    refreshUI();
+    await callHostTool("create_project", { projectId: id, title, objective: `${title} 核心 MVP 交付` });
+  }
+  document.getElementById("btnNewProj").onclick = () => { createNewProjectInteractive(); };
+  document.getElementById("newProjInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); createNewProjectInteractive(); }
+  });
   document.getElementById("btnMeeting").onclick = toggleMeeting;
   document.getElementById("btnHire").onclick = () => {
     const p = activeProjects().find((x) => x.id === active2FProjectId) || state.projects[0];
