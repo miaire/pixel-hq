@@ -90,6 +90,10 @@ try {
     { jsonrpc: "2.0", id: 21, method: "tools/call", params: { name: "update_project_workspace", arguments: { projectId: "proj-alpha", workspacePath: "D:\\Projects\\Alpha-V2" } } },
     { jsonrpc: "2.0", id: 22, method: "tools/call", params: { name: "report_agent_thought", arguments: { actor: "director", status: "thinking", phase: "finding", currentTask: "诊断核心架构缺陷", thought: "已读完核心模块，发现模块边界耦合与缺少幂等保护两个关键风险。" } } },
     { jsonrpc: "2.0", id: 23, method: "tools/call", params: { name: "report_agent_thought", arguments: { actor: "lead-ai", projectId: "proj-alpha", status: "coding", phase: "progress", currentTask: "编写检索接口", thought: "正在实现混合检索打分器。" } } },
+    { jsonrpc: "2.0", id: 24, method: "tools/call", params: { name: "dispatch_role_task", arguments: { actor: "director", projectId: "proj-alpha", task: "诊断核心架构缺陷", model: "pro" } } },
+    { jsonrpc: "2.0", id: 25, method: "tools/call", params: { name: "bind_actor_conversation", arguments: { actor: "director", projectId: "proj-alpha", conversationId: "conv-dir-001", model: "pro", task: "诊断核心架构缺陷" } } },
+    { jsonrpc: "2.0", id: 26, method: "tools/call", params: { name: "handoff_role_task", arguments: { projectId: "proj-alpha", fromActor: "director", toActor: "lead-ai", task: "按总监结论输出架构改造方案", handoffContext: "模块解耦+幂等保护", model: "pro" } } },
+    { jsonrpc: "2.0", id: 27, method: "tools/call", params: { name: "sync_agent_conversations", arguments: {} } },
   ]);
   assert.equal(reviewReplies[0].result.structuredContent.projects[0].dailyReports[0].bossStatus, "read");
   assert.equal(reviewReplies[1].result.structuredContent.projects[0].workspacePath, "D:\\Projects\\Alpha-V2");
@@ -97,9 +101,15 @@ try {
   assert.equal(reviewReplies[2].result.structuredContent.director.thoughts.length, 1);
   assert.equal(reviewReplies[3].result.structuredContent.projects[0].departments.find((d) => d.id === "lead-ai").thoughts.length, 1);
   assert.ok(reviewReplies[3].result.structuredContent.liveFeed.length >= 2, "liveFeed must record thought events");
+  assert.ok(reviewReplies[4].result.structuredContent.lastDispatch.prompt.includes("诊断核心架构缺陷"), "dispatch_role_task must build full role prompt");
+  assert.equal(reviewReplies[5].result.structuredContent.director.conversationId, "conv-dir-001");
+  assert.ok(reviewReplies[6].result.structuredContent.handoffs.length >= 1, "handoff_role_task must log handoff chain");
+  assert.equal(reviewReplies[6].result.structuredContent.handoffs[0].fromActor, "director");
+  assert.equal(reviewReplies[6].result.structuredContent.handoffs[0].toActor, "lead-ai");
+  assert.equal(reviewReplies[7].result.isError, undefined, "sync_agent_conversations must succeed");
   // Restore original workspacePath for hook tests below
   runMcpSequence([
-    { jsonrpc: "2.0", id: 24, method: "tools/call", params: { name: "update_project_workspace", arguments: { projectId: "proj-alpha", workspacePath: "C:\\Workspace\\Alpha" } } },
+    { jsonrpc: "2.0", id: 28, method: "tools/call", params: { name: "update_project_workspace", arguments: { projectId: "proj-alpha", workspacePath: "C:\\Workspace\\Alpha" } } },
   ]);
 
   // === 2. Hook Tracker Antigravity Protocol & Security Tests ===

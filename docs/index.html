@@ -83,6 +83,10 @@
   .thought-item.phase-finding { border-left-color: #facc15; }
   .thought-item.phase-error { border-left-color: #ef4444; }
   .thought-meta { font-size: 9.5px; color: #94a3b8; margin-bottom: 2px; }
+  .conv-card { margin-top: 6px; background: #0f172a; border: 1px solid #1e40af; border-radius: 6px; padding: 6px 8px; font-size: 10px; color: #cbd5e1; line-height: 1.45; }
+  .conv-card b { color: #60a5fa; }
+  .tool-chip { display: inline-block; background: #1e293b; border: 1px solid #334155; color: #93c5fd; border-radius: 4px; padding: 1px 5px; margin: 2px 3px 0 0; font-size: 9.5px; }
+  .reply-box { margin-top: 6px; background: #071915; border: 1px solid #15803d; border-radius: 6px; padding: 6px 8px; font-size: 10.5px; color: #dcfce7; max-height: 140px; overflow-y: auto; white-space: pre-wrap; word-break: break-word; line-height: 1.45; }
 </style>
 </head>
 <body>
@@ -123,11 +127,13 @@
     <div class="panel-box" style="flex:1">
       <h3 id="inspTitle">🦺 包工头一号 · 氖喵</h3>
       <div id="inspStatusRow" style="margin-bottom:6px;"></div>
+      <div id="inspConvBox" class="conv-card" style="display:none;"></div>
       <div class="meta-line" id="inspMeta">顶层行政总部 · 氖喵办公室</div>
       <div class="task-box" id="inspTask">随时待命，点击会议室可听全项目每日日报！</div>
       <div class="action-row" id="inspActions"></div>
+      <div id="inspReplyBox" class="reply-box" style="display:none;"></div>
       <div id="inspThoughtsBox" class="thought-box" style="display:none;">
-        <div class="thought-title"><span>🧠 思考逻辑与执行流</span><span id="inspThoughtCount" style="font-size:9.5px;color:#94a3b8;">0 条</span></div>
+        <div class="thought-title"><span>🧠 真实模型思考链 & 执行流</span><span id="inspThoughtCount" style="font-size:9.5px;color:#94a3b8;">0 条</span></div>
         <div id="inspThoughtsList"></div>
       </div>
       <ul class="logs" id="inspLogs"></ul>
@@ -209,6 +215,30 @@
       <div id="ahHint" style="color:#94a3b8;font-size:11px;padding:16px 0;text-align:center;">
         先在上方点选想拉进 3F 会议室的成员，输入要布置的目标或任务，点击「拉人入座并开始讨论」—— 参会人会立刻进 3F 会议室围桌讨论、双喵记纪要并拆解每人待办，最后点「散会并回去干活」全员领命回工位开工！
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- Role-to-Role Handoff Modal (跨角色独立对话流转) -->
+<div class="modal-backdrop" id="handoffModal" style="z-index:82;">
+  <div class="px-dialog" style="max-width:520px;border-color:#38bdf8;">
+    <h4 id="hoTitle" style="color:#38bdf8;">🔀 任务流转给下游角色（开启独立对话）</h4>
+    <div style="font-size:11px;color:#94a3b8;margin-bottom:6px;">选择下游接收角色与模型档位：</div>
+    <div style="display:flex;gap:8px;margin-bottom:10px;">
+      <select id="hoTargetSelect" style="flex:1;padding:6px 8px;font-size:11px;"></select>
+      <select id="hoModelSelect" style="width:128px;padding:6px 8px;font-size:11px;">
+        <option value="pro">🧠 Pro 深度模型</option>
+        <option value="flash">⚡ Flash 高速模型</option>
+        <option value="flash_lite">🪶 Flash Lite</option>
+      </select>
+    </div>
+    <div style="font-size:11px;color:#94a3b8;margin-bottom:4px;">交给下游角色的具体任务：</div>
+    <input id="hoTaskInput" placeholder="例如：基于总监诊断，输出 SZMOM 新架构拆解与模块接口文档" style="width:100%;padding:7px 9px;margin-bottom:10px;font-size:11px;" />
+    <div style="font-size:11px;color:#94a3b8;margin-bottom:4px;">附带的上游交接结论 / 上下文（自动带入最新产出，可编辑）：</div>
+    <textarea id="hoContextInput" style="width:100%;min-height:110px;padding:7px 9px;margin-bottom:12px;font-size:11px;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:6px;resize:vertical;font-family:inherit;"></textarea>
+    <div class="px-dialog-actions">
+      <button id="hoCancelBtn">取消</button>
+      <button id="hoConfirmBtn" class="primary">🚀 确认流转并开启下游独立对话</button>
     </div>
   </div>
 </div>
@@ -794,21 +824,14 @@
     spawnFloatText(400, 260, `🦺 已雇佣 ${label} 并唤醒真 AI！`, "#fb923c");
     refreshUI();
     await callHostTool("hire_contractor", { projectId: p.id, departmentId: deptId, contractorId: cid, label, task: taskText, allowedPaths, maxToolCalls: 20 });
-    await callHostTool("report_agent_thought", { actor: cid, projectId: p.id, status: "thinking", phase: "start", currentTask: taskText.slice(0, 14), thought: `等待真实 contractor-worker 接单：${taskText}` });
-    const promptText = [
-      `[Pixel HQ 真干活派单 · 外包临时工 ${label}]`,
-      `请立刻按 /hire-contractor 流程召唤真实子 Agent (TypeName: "contractor-worker") 执行以下工单：`,
-      `- 项目：${p.title} (projectId: ${p.id})`,
-      `- 物理路径：${p.workspacePath || "(未绑定，请先确认项目目录)"}`,
-      `- 外包工单 ID：${cid}（所属部门：${deptId}）`,
-      `- 允许路径白名单：${allowedPaths.length ? allowedPaths.join(", ") : "不限"}`,
-      `- 任务要求：${taskText}`,
-      ``,
-      `执行与状态回写要求：`,
-      `1. 开工、关键思考发现和完工时，调用 report_agent_thought(actor: "${cid}", projectId: "${p.id}", status, phase, currentTask, thought) 把实时状态与思考逻辑同步回 Pixel Tower HQ。`,
-      `2. 完成后调用 submit_contractor_work(projectId: "${p.id}", contractorId: "${cid}", summary, modifiedFiles)，并在对话中向老板汇报结果。`,
-    ].join("\n");
-    await dispatchToRealAgent(promptText, `外包工 ${label}`);
+    await spawnIndependentRoleConversation({
+      actor: cid,
+      projectId: p.id,
+      task: `${taskText}${allowedPaths.length ? `（严格限定允许修改路径：${allowedPaths.join(", ")}）` : ""}`,
+      model: "flash",
+      fromActor: deptId,
+      label: `外包工 ${label}`,
+    });
   }
 
   // === Elevator, Inbox & Inspector ===
@@ -876,25 +899,60 @@
     }
   }
 
-  function renderStatusAndThoughts(status, thoughts = [], emptyHint = "") {
+  function renderStatusAndThoughts(actorObj, emptyHint = "") {
+    const status = actorObj?.status || "idle";
     const sr = document.getElementById("inspStatusRow");
     const col = STATUS_COLOR[status] || "#64748b";
     const lbl = STATUS_LABEL[status] || status || "⚪ 待命中";
-    const activePulse = (status === "thinking" || status === "coding" || status === "working") ? " · 真 AI 活跃中" : "";
+    const tel = actorObj?.liveTelemetry || null;
+    const isLiveRunning = actorObj?.runState === "RUN_STATE_RUNNING" || tel?.isRecentlyActive;
+    const activePulse = isLiveRunning ? " · 🟢 独立对话运行中" : (status === "thinking" || status === "coding" || status === "working" ? " · 真 AI 活跃中" : "");
     sr.innerHTML = `<span class="status-pill" style="border-color:${col};color:${col};"><span class="dot" style="background:${col};"></span>${esc(lbl)}${activePulse}</span>`;
 
+    // Real Independent Conversation Card (conversationId + model + real tokens + live tool calls)
+    const convBox = document.getElementById("inspConvBox");
+    if (actorObj?.conversationId) {
+      convBox.style.display = "block";
+      const totalTok = tel ? ((tel.totalInputTokens || 0) + (tel.totalOutputTokens || 0)) : 0;
+      const tokStr = totalTok > 0 ? `${(totalTok / 1000).toFixed(1)}k tok` : "计算中";
+      const modelStr = tel?.model || actorObj.modelTier || "auto";
+      const stateStr = isLiveRunning ? "🟢 RUNNING" : (actorObj.runState === "RUN_STATE_IDLE" ? "⚪ IDLE" : "🔵 BOUND");
+      const toolsHtml = (tel?.recentTools || []).slice(0, 5).map((t) => `<span class="tool-chip">🔧 ${esc(t.name)}</span>`).join("");
+      convBox.innerHTML = `<div><b>💬 独立对话:</b> <code>${esc(actorObj.conversationId.slice(0, 8))}…</code> · ${stateStr}</div><div><b>🤖 模型:</b> ${esc(modelStr)} · <b>步数:</b> ${tel?.stepCount || 0} · <b>用量:</b> ${tokStr}</div>${toolsHtml ? `<div style="margin-top:3px;">${toolsHtml}</div>` : ""}`;
+    } else {
+      convBox.style.display = "none";
+    }
+
+    // Real Latest Reply from this role's independent conversation
+    const replyBox = document.getElementById("inspReplyBox");
+    if (tel && tel.latestReply) {
+      replyBox.style.display = "block";
+      replyBox.innerHTML = `<div style="font-size:10px;color:#4ade80;font-weight:700;margin-bottom:3px;">📄 独立对话最新产出：</div>${esc(tel.latestReply)}`;
+    } else {
+      replyBox.style.display = "none";
+    }
+
+    // Combine real transcript `thinking` steps + manual `report_agent_thought` entries
     const box = document.getElementById("inspThoughtsBox");
     const list = document.getElementById("inspThoughtsList");
     const cnt = document.getElementById("inspThoughtCount");
-    const arr = Array.isArray(thoughts) ? thoughts : [];
-    if (arr.length > 0 || emptyHint) {
+    const realThinking = (tel?.thinkingSteps || []).map((t) => ({
+      time: t.time || "",
+      phase: "thinking",
+      status: `step #${t.step} · ${t.model || "model"}`,
+      text: t.text,
+      isTranscript: true,
+    }));
+    const manualThoughts = Array.isArray(actorObj?.thoughts) ? actorObj.thoughts : [];
+    const combined = [...realThinking, ...manualThoughts];
+    if (combined.length > 0 || emptyHint) {
       box.style.display = "block";
-      cnt.textContent = `${arr.length} 条`;
-      if (arr.length === 0) {
+      cnt.textContent = realThinking.length > 0 ? `${realThinking.length} 真实思考 + ${manualThoughts.length} 节点` : `${manualThoughts.length} 条`;
+      if (combined.length === 0) {
         list.innerHTML = `<div style="font-size:10px;color:#64748b;">${esc(emptyHint)}</div>`;
       } else {
-        list.innerHTML = arr.slice(0, 12).map((t) => {
-          const pIcon = t.phase === "start" ? "🚀 开始" : t.phase === "finding" ? "💡 发现" : t.phase === "complete" ? "✅ 结论" : t.phase === "error" ? "⚠️ 异常" : "🧠 思考";
+        list.innerHTML = combined.slice(0, 14).map((t) => {
+          const pIcon = t.isTranscript ? "🧠 真实思考链" : (t.phase === "start" ? "🚀 开始" : t.phase === "finding" ? "💡 发现" : t.phase === "complete" ? "✅ 结论" : t.phase === "error" ? "⚠️ 异常" : "🧠 节点");
           return `<div class="thought-item phase-${esc(t.phase || "progress")}"><div class="thought-meta">${esc(t.time || "")} · ${pIcon} · ${esc(t.status || "")}</div><div>${esc(t.text || "")}</div></div>`;
         }).join("");
       }
@@ -903,117 +961,161 @@
     }
   }
 
+  let pendingHandoff = null;
+  function openHandoffDialog(fromActor, fromLabel, proj, defaultContext = "") {
+    const p = proj || activeProjects().find((x) => x.id === active2FProjectId) || state.projects[0] || null;
+    const targets = [
+      { id: "director", label: "🧭 3F 战略总监", defaultModel: "pro" },
+      { id: "neon", label: "🦺 3F 包工头一号 · 氖喵", defaultModel: "pro" },
+      { id: "carbon", label: "🔍 3F 首席质检官 · 碳喵", defaultModel: "pro" },
+      { id: "docControl", label: "🗂️ 2F 文控专员", defaultModel: "flash" },
+    ];
+    if (p) {
+      for (const d of p.departments || []) {
+        targets.push({ id: d.id, label: `${d.icon || "🧑‍💼"} 2F ${d.roleZh} (${p.title})`, defaultModel: d.tier || "pro" });
+      }
+      for (const c of (p.contractors || []).filter((x) => x.status !== "dismissed" && x.status !== "rolled_back")) {
+        targets.push({ id: c.id, label: `🦺 外包 ${c.label} (${p.title})`, defaultModel: c.modelTier || "flash" });
+      }
+    }
+    const filtered = targets.filter((t) => t.id !== fromActor);
+    const sel = document.getElementById("hoTargetSelect");
+    sel.innerHTML = filtered.map((t) => `<option value="${esc(t.id)}" data-model="${esc(t.defaultModel)}">${esc(t.label)}</option>`).join("");
+    const modSel = document.getElementById("hoModelSelect");
+    if (filtered[0]) modSel.value = filtered[0].defaultModel;
+    sel.onchange = () => {
+      const opt = sel.options[sel.selectedIndex];
+      if (opt && opt.dataset.model) modSel.value = opt.dataset.model;
+    };
+    document.getElementById("hoTitle").textContent = `🔀 从 [${fromLabel}] 流转任务给下游独立对话`;
+    document.getElementById("hoTaskInput").value = "";
+    document.getElementById("hoContextInput").value = defaultContext || "";
+    pendingHandoff = { fromActor, fromLabel, proj: p };
+    document.getElementById("handoffModal").classList.add("open");
+    setTimeout(() => document.getElementById("hoTaskInput").focus(), 20);
+  }
+  document.getElementById("hoCancelBtn").onclick = () => document.getElementById("handoffModal").classList.remove("open");
+  document.getElementById("handoffModal").onclick = (e) => { if (e.target.id === "handoffModal") document.getElementById("handoffModal").classList.remove("open"); };
+  document.getElementById("hoConfirmBtn").onclick = async () => {
+    if (!pendingHandoff) return;
+    const targetId = document.getElementById("hoTargetSelect").value;
+    const targetLabel = document.getElementById("hoTargetSelect").selectedOptions[0]?.textContent || targetId;
+    const model = document.getElementById("hoModelSelect").value || "pro";
+    const task = document.getElementById("hoTaskInput").value.trim();
+    const ctxText = document.getElementById("hoContextInput").value.trim();
+    if (!task) { showToast("请填写交给下游角色的具体任务！"); return; }
+    const { fromActor, proj } = pendingHandoff;
+    document.getElementById("handoffModal").classList.remove("open");
+    await spawnIndependentRoleConversation({
+      actor: targetId,
+      projectId: proj?.id || null,
+      task,
+      model,
+      handoffContext: ctxText,
+      fromActor,
+      label: targetLabel,
+    });
+  };
+
   function renderInspector() {
     const act = document.getElementById("inspActions");
     act.innerHTML = "";
     if (selectedEntity.kind === "docControl") {
       const p = activeProjects().find((x) => x.id === active2FProjectId) || state.projects[0];
       document.getElementById("inspTitle").textContent = `🗂️ ${state.docControl.name}`;
-      renderStatusAndThoughts(state.docControl.status, state.docControl.thoughts, "点击下方「派文控编写归档文档」即可唤醒真 AI 文控专员干活。");
+      renderStatusAndThoughts(state.docControl, "点击「✍️ 开启文控独立对话编写归档」将启动文控专属后台对话并实时流式展示思考链。");
       document.getElementById("inspMeta").textContent = `${state.docControl.title} · 电脑: ${state.docControl.rig === "mac" ? "🍎 Mac" : "🔥 RTX 5090"}`;
       document.getElementById("inspTask").textContent = state.docControl.currentTask;
       const bDocs = document.createElement("button"); bDocs.className = "primary"; bDocs.textContent = "🗂️ 打开当前项目文控档案";
       bDocs.onclick = () => { if (p) openWorkbench(p.id, "docs"); };
-      const bNew = document.createElement("button"); bNew.className = "gold-btn"; bNew.textContent = "✍️ 派文控真 AI 编写归档";
+      const bNew = document.createElement("button"); bNew.className = "gold-btn"; bNew.textContent = "✍️ 开启文控独立对话编写";
       bNew.onclick = async () => {
         if (!p) { showToast("当前没有可归档文档的项目，请先立项"); return; }
-        const title = await showPromptDialog("输入要 2F 文控专员真实编写并归档的文档主题：", `${p.title} 架构与核心设计文档`, "🗂️ 派文控专员干活");
+        const title = await showPromptDialog("输入要 2F 文控专员在独立对话中编写并归档的文档主题：", `${p.title} 架构与核心设计文档`, "🗂️ 开启文控独立对话");
         if (title && title.trim()) {
           const docTitle = title.trim();
           state.docControl.status = "thinking";
           state.docControl.currentTask = `编写《${docTitle.slice(0, 10)}》`;
-          state.docControl.thoughts = state.docControl.thoughts || [];
-          state.docControl.thoughts.unshift({ time: new Date().toTimeString().slice(0, 8), phase: "start", status: "thinking", text: `已派单给真实 doc-control 子 Agent：${docTitle}` });
           renderInspector();
-          await callHostTool("report_agent_thought", { actor: "docControl", status: "thinking", phase: "start", currentTask: `编写《${docTitle.slice(0, 10)}》`, thought: `收到老板指令，开始编写并归档《${docTitle}》` });
-          const promptText = [
-            `[Pixel HQ 真干活派单 · 2F 文控专员]`,
-            `请立刻调用 invoke_subagent(TypeName: "doc-control") 编写并归档以下文档：`,
-            `- 项目：${p.title} (projectId: ${p.id})`,
-            `- 本地物理路径：${p.workspacePath || "(未绑定)"}`,
-            `- 文档要求：${docTitle}`,
-            ``,
-            `执行要求：`,
-            `1. 调研与编写过程中调用 report_agent_thought(actor: "docControl", status, phase, currentTask, thought) 实时同步思考与进度。`,
-            `2. 完成后调用 publish_project_doc(projectId: "${p.id}", title, category, version, path, summary) 登记到文控档案，并向老板汇报。`,
-          ].join("\n");
-          await dispatchToRealAgent(promptText, `文控编写《${docTitle.slice(0, 12)}》`);
+          await spawnIndependentRoleConversation({ actor: "docControl", projectId: p.id, task: `编写并归档文档《${docTitle}》，落盘后调用 publish_project_doc 登记`, model: "flash", fromActor: "boss", label: "2F 文控专员" });
         }
       };
+      const bHo = document.createElement("button"); bHo.textContent = "🔀 流转下游";
+      bHo.onclick = () => openHandoffDialog("docControl", "2F 文控专员", p, state.docControl.liveTelemetry?.latestReply || state.docControl.currentTask);
       const bRig = document.createElement("button"); bRig.textContent = state.docControl.rig === "mac" ? "🔥 换 5090" : "🍎 换 Mac";
       bRig.onclick = () => { state.docControl.rig = state.docControl.rig === "mac" ? "rtx5090" : "mac"; renderInspector(); };
-      act.append(bDocs, bNew, bRig);
+      act.append(bDocs, bNew, bHo, bRig);
       document.getElementById("inspLogs").innerHTML = (state.docControl.logs || []).slice(0, 8).map((l) => `<li>${esc(l)}</li>`).join("");
       return;
     }
     if (selectedEntity.kind === "director") {
       const p = activeProjects().find((x) => x.id === active2FProjectId) || state.projects[0];
       document.getElementById("inspTitle").textContent = `🧭 ${state.director.name}`;
-      renderStatusAndThoughts(state.director.status, state.director.thoughts, "点击「🚀 派总监真干活」或「▶️ 立即执行当前批示」，将直接唤醒真实 strategy-director 子 Agent 并在此实时展示思考逻辑！");
+      renderStatusAndThoughts(state.director, "点击下方按钮将开启「战略总监专属独立对话 (Pro 模型)」，此处将实时显示该对话的真实思考链、读取的文件和最终产出！");
       document.getElementById("inspMeta").textContent = `${state.director.title} · 电脑: ${state.director.rig === "mac" ? "🍎 Mac" : "🔥 RTX 5090"}`;
       document.getElementById("inspTask").innerHTML = `<b>当前批示 / 大局研判：</b>${esc(state.director.brief)}<br><br><b>老板视角核心关注：</b><br>${(state.director.bossFocus || []).map((x) => esc(x)).join("<br>")}`;
       const triggerDirectorWork = async (directive) => {
         state.director.brief = directive;
         state.director.status = "thinking";
         state.director.currentTask = `分析中：${directive.slice(0, 10)}`;
-        state.director.thoughts = state.director.thoughts || [];
-        state.director.thoughts.unshift({ time: new Date().toTimeString().slice(0, 8), phase: "start", status: "thinking", text: `已接老板批示，正在唤醒真实 strategy-director 调研项目：${directive}` });
-        state.director.logs = state.director.logs || [];
-        state.director.logs.unshift(`[${new Date().toTimeString().slice(0, 8)}] 🚀 派单给真 AI 战略总监：${directive}`);
-        broadcastBanner = { text: `🧭 真 AI 战略总监已接单开工：${directive.slice(0, 26)}`, timer: 360 };
-        spawnFloatText(319, 120, "🧠 总监真 AI 开始思考！", "#38bdf8");
+        broadcastBanner = { text: `🧭 已开启战略总监独立对话：${directive.slice(0, 24)}`, timer: 360 };
+        spawnFloatText(319, 120, "💬 总监独立对话已启动！", "#38bdf8");
         renderInspector();
         await callHostTool("submit_executive_review", { headline: directive.slice(0, 24), bossFocusMetrics: state.director.bossFocus || [], directive, portfolioCalls: [] });
-        await callHostTool("report_agent_thought", { actor: "director", status: "thinking", phase: "start", currentTask: `分析中：${directive.slice(0, 10)}`, thought: `收到老板批示，开始调研 ${p ? p.title : "全司项目"}：${directive}` });
-        const promptText = [
-          `[Pixel HQ 真干活派单 · 3F 战略总监]`,
-          `请立刻调用 invoke_subagent(TypeName: "strategy-director") 真正执行老板批示：`,
-          `- 目标项目：${p ? `${p.title} (projectId: ${p.id})` : "当前全部项目"}`,
-          `- 本地物理路径：${p?.workspacePath || "(未绑定，请先向老板确认或基于现有信息分析)"}`,
-          `- 老板批示内容：${directive}`,
-          ``,
-          `执行与实时可视化要求：`,
-          `1. 务必实际读取本地物理路径下的核心代码/架构文件，不要空谈。`,
-          `2. 在「开始调研」「发现关键架构/设计缺陷」「得出最终结论」每个节点，调用 report_agent_thought(actor: "director", status, phase, currentTask, thought) 把你的真实状态和思考逻辑实时流式写回 Pixel Tower HQ 面板。`,
-          `3. 完成后调用 submit_executive_review 更新高层简报（并将 status 设为 done），同时在对话中向老板呈报完整的分析逻辑、缺陷清单与大方向建议。`,
-        ].join("\n");
-        await dispatchToRealAgent(promptText, "战略总监深度调研");
+        await spawnIndependentRoleConversation({
+          actor: "director",
+          projectId: p?.id || null,
+          task: directive,
+          model: "pro",
+          fromActor: "boss",
+          label: "3F 战略总监",
+        });
       };
-      const bBrief = document.createElement("button"); bBrief.className = "gold-btn"; bBrief.textContent = "🚀 派总监真干活（新批示）";
+      const bBrief = document.createElement("button"); bBrief.className = "gold-btn"; bBrief.textContent = "🚀 新建批示 (开启独立对话)";
       bBrief.onclick = async () => {
-        const msg = await showPromptDialog("输入要交给真实「战略总监 AI」执行的批示或调研问题：", "", "🧭 召唤战略总监真干活", "例如：分析 SZMOM 当前架构设计缺陷与演进大方向");
+        const msg = await showPromptDialog("输入要交给「战略总监独立对话 (Pro)」执行的批示或调研问题：", "", "🧭 开启战略总监独立对话", "例如：分析 SZMOM 当前架构设计缺陷与演进大方向");
         if (msg && msg.trim()) await triggerDirectorWork(msg.trim());
       };
       act.append(bBrief);
       if (state.director.brief) {
-        const bRunCur = document.createElement("button"); bRunCur.className = "primary"; bRunCur.textContent = "▶️ 立即执行当前批示";
+        const bRunCur = document.createElement("button"); bRunCur.className = "primary"; bRunCur.textContent = "▶️ 独立对话执行当前批示";
         bRunCur.onclick = () => triggerDirectorWork(state.director.brief);
         act.append(bRunCur);
       }
+      const bHo = document.createElement("button"); bHo.textContent = "🔀 把结论流转给下游主管";
+      bHo.onclick = () => openHandoffDialog("director", "3F 战略总监", p, state.director.liveTelemetry?.latestReply || state.director.brief);
       const bRig = document.createElement("button"); bRig.textContent = state.director.rig === "mac" ? "🔥 换 5090" : "🍎 换 Mac";
       bRig.onclick = () => { state.director.rig = state.director.rig === "mac" ? "rtx5090" : "mac"; renderInspector(); };
-      act.append(bRig);
+      act.append(bHo, bRig);
       document.getElementById("inspLogs").innerHTML = (state.director.logs || []).slice(0, 8).map((l) => `<li>${esc(l)}</li>`).join("");
       return;
     }
     if (selectedEntity.kind === "carbon") {
+      const p = activeProjects().find((x) => x.id === active2FProjectId) || state.projects[0];
       document.getElementById("inspTitle").textContent = `🔍 ${state.carbon.name}`;
-      renderStatusAndThoughts(state.carbon.status, state.carbon.thoughts, "碳喵风控与质检思考记录将在此实时展示。");
+      renderStatusAndThoughts(state.carbon, "开启碳喵独立对话后，真实思考链与审计工具调用将在此实时显示。");
       document.getElementById("inspMeta").textContent = `${state.carbon.title} · 电脑: ${state.carbon.rig === "mac" ? "🍎 Mac" : "🔥 RTX 5090"}`;
       document.getElementById("inspTask").textContent = state.carbon.currentTask;
-      const bAudit = document.createElement("button"); bAudit.className = "primary"; bAudit.textContent = "🔍 派碳喵真 AI 审计当前项目";
+      const bAudit = document.createElement("button"); bAudit.className = "primary"; bAudit.textContent = "🔍 开启碳喵独立对话审计";
       bAudit.onclick = async () => {
-        const p = activeProjects().find((x) => x.id === active2FProjectId) || state.projects[0];
         if (!p) { showToast("当前暂无可审计的项目"); return; }
         state.carbon.status = "thinking";
         state.carbon.currentTask = `审计 ${p.title} 风险...`;
         renderInspector();
-        await callHostTool("report_agent_thought", { actor: "carbon", status: "thinking", phase: "start", currentTask: `审计 ${p.title}`, thought: `开始对 ${p.title} (${p.workspacePath || "未绑定路径"}) 执行风控与代码质量审计` });
-        await dispatchToRealAgent(`[Pixel HQ 真干活派单 · 3F 首席质检官碳喵]\n请立刻调用 invoke_subagent(TypeName: "carbon-qa") 审计项目 ${p.title} (projectId: ${p.id}, 物理路径: ${p.workspacePath || "未绑定"}) 的架构风险、安全边界与代码质量；过程中通过 report_agent_thought(actor: "carbon", ...) 实时回写状态与思考逻辑，完成后在对话中向老板汇报。`, `碳喵审计 ${p.title}`);
+        await spawnIndependentRoleConversation({
+          actor: "carbon",
+          projectId: p.id,
+          task: `对项目 ${p.title} 执行架构风险、安全边界与代码质量深度审计，输出高危问题清单与整改建议`,
+          model: "pro",
+          fromActor: "boss",
+          label: "3F 碳喵质检官",
+        });
       };
+      const bHo = document.createElement("button"); bHo.textContent = "🔀 流转下游";
+      bHo.onclick = () => openHandoffDialog("carbon", "3F 碳喵", p, state.carbon.liveTelemetry?.latestReply || state.carbon.currentTask);
       const bRig = document.createElement("button"); bRig.textContent = state.carbon.rig === "mac" ? "🔥 换 RTX 5090" : "🍎 换 Mac";
       bRig.onclick = () => { state.carbon.rig = state.carbon.rig === "mac" ? "rtx5090" : "mac"; renderInspector(); };
-      act.append(bAudit, bRig);
+      act.append(bAudit, bHo, bRig);
       document.getElementById("inspLogs").innerHTML = (state.carbon.logs || []).slice(0, 8).map((l) => `<li>${esc(l)}</li>`).join("");
       return;
     }
@@ -1021,7 +1123,7 @@
       const p = state.projects.find((x) => x.id === selectedEntity.projectId);
       if (p) {
         document.getElementById("inspTitle").textContent = `🖥️ 1F 机柜 · ${p.title}`;
-        renderStatusAndThoughts(p.hotfixing ? "hotfixing" : "maintenance", [], "");
+        renderStatusAndThoughts({ status: p.hotfixing ? "hotfixing" : "maintenance" }, "");
         document.getElementById("inspMeta").textContent = `版本: ${p.version || "v1.0"} · 路径: ${p.workspacePath || "(未绑定)"}`;
         document.getElementById("inspTask").textContent = p.hotfixing ? "🔧 热修外包正在修补中..." : "🟢 绿灯托管中（零外包、零算力消耗）";
         const bWb = document.createElement("button"); bWb.className = "primary"; bWb.textContent = "🖥️ 打开工作台";
@@ -1040,7 +1142,7 @@
       const c = p?.contractors.find((x) => x.id === selectedEntity.contractorId);
       if (c) {
         document.getElementById("inspTitle").textContent = `🦺 外包 · ${c.label}`;
-        renderStatusAndThoughts(c.status, c.thoughts, "外包工执行中的实时思考与进度会显示在这里。");
+        renderStatusAndThoughts(c, "外包工独立对话的真实思考链与工具调用轨迹会实时显示在这里。");
         document.getElementById("inspMeta").textContent = `项目: ${p.title} · 预算: ${c.toolCalls}/${c.maxToolCalls} · 估耗: $${(c.estCostUsd || 0).toFixed(3)} · 基线: ${c.gitCheckpoint}`;
         document.getElementById("inspTask").textContent = c.summary || c.task;
         if (c.status !== "dismissed" && c.status !== "rolled_back") {
@@ -1048,9 +1150,11 @@
           bOk.onclick = () => { c.status = "dismissed"; state.stats.totalDismissedContractors++; p.hotfixing = false; callHostTool("inspect_and_dismiss_contractor", { projectId: p.id, contractorId: c.id, verdict: "ok" }); spawnFloatText(340, 400, `💸 ${c.label} 结账走人！`, "#facc15"); refreshUI(); };
           const bRb = document.createElement("button"); bRb.className = "danger"; bRb.textContent = "⏪ 黑匣子回滚";
           bRb.onclick = () => { c.status = "rolled_back"; state.stats.totalRollbacks++; p.hotfixing = false; callHostTool("rollback_contractor", { projectId: p.id, contractorId: c.id, reason: "UI Blackbox Rollback" }); spawnFloatText(340, 400, `⏪ 已回滚 ${c.label} 改动！`, "#ef4444"); refreshUI(); };
+          const bHo = document.createElement("button"); bHo.textContent = "🔀 交接验货/下游";
+          bHo.onclick = () => openHandoffDialog(c.id, `外包 ${c.label}`, p, c.liveTelemetry?.latestReply || c.summary || c.task);
           const bRig = document.createElement("button"); bRig.textContent = c.rig === "mac" ? "🔥 换 5090" : "🍎 换 Mac";
           bRig.onclick = () => { c.rig = c.rig === "mac" ? "rtx5090" : "mac"; renderInspector(); };
-          act.append(bOk, bRb, bRig);
+          act.append(bOk, bRb, bHo, bRig);
         }
         document.getElementById("inspLogs").innerHTML = (c.logs || []).slice(0, 8).map((l) => `<li>${esc(l)}</li>`).join("");
         return;
@@ -1061,50 +1165,40 @@
       const d = p?.departments.find((x) => x.id === selectedEntity.deptId);
       if (d) {
         document.getElementById("inspTitle").textContent = `${d.icon} ${d.roleZh} · ${p.title}`;
-        renderStatusAndThoughts(d.status, d.thoughts, `点击「📋 老大直派任务」即可直接唤醒真实 ${d.agent || "project-director"} 子 Agent 开工并流式回写思考逻辑。`);
+        renderStatusAndThoughts(d, `点击「📋 派独立对话任务」将为 [${d.roleZh}] 开启专属后台对话调用真实模型干活，并在此实时展示思考链与工具轨迹！`);
         document.getElementById("inspMeta").textContent = `电脑: ${d.rig === "mac" ? "🍎 Mac" : "🔥 RTX 5090"} · 路径: ${p.workspacePath || "(未绑定)"}`;
         document.getElementById("inspTask").textContent = d.currentTask;
-        const bAssign = document.createElement("button"); bAssign.className = "gold-btn"; bAssign.textContent = "📋 老大直派任务 (真AI)";
+        const bAssign = document.createElement("button"); bAssign.className = "gold-btn"; bAssign.textContent = "📋 派独立对话任务";
         bAssign.onclick = async () => {
-          const task = await showPromptDialog(`直接向 [${d.roleZh}] 安排真实任务（${p.title}，将唤醒真 AI 子 Agent 干活）：`, "", `👑 直派任务给 ${d.roleZh}`, `例如：分析 ${p.title} 的核心模块设计并输出改造方案`);
+          const task = await showPromptDialog(`直接向 [${d.roleZh}] 开启专属独立对话派发任务（${p.title}）：`, "", `👑 派发独立对话 · ${d.roleZh}`, `例如：分析 ${p.title} 的核心模块设计并输出改造方案`);
           if (task && task.trim()) {
             const t = task.trim();
             d.status = "thinking";
             d.currentTask = t;
-            d.thoughts = d.thoughts || [];
-            d.thoughts.unshift({ time: new Date().toTimeString().slice(0, 8), phase: "start", status: "thinking", text: `已接老大直派单，唤醒真实 ${d.agent || "project-director"} 开工：${t}` });
-            d.logs = d.logs || [];
-            d.logs.unshift(`[${new Date().toTimeString().slice(0, 8)}] 👑 老大直派任务：${t}`);
-            spawnFloatText(400, 180, `🚀 ${d.roleZh} 真 AI 已接单开工！`, "#38bdf8");
+            spawnFloatText(400, 180, `💬 ${d.roleZh} 独立对话已开启！`, "#38bdf8");
             refreshUI();
             await callHostTool("update_department_thread", { projectId: p.id, departmentId: d.id, status: "thinking", currentTask: t, log: `老大直派：${t}` });
-            await callHostTool("report_agent_thought", { actor: d.id, projectId: p.id, status: "thinking", phase: "start", currentTask: t.slice(0, 14), thought: `收到老大直派任务：${t}` });
-            const agentType = d.agent || "project-director";
-            const promptText = [
-              `[Pixel HQ 真干活派单 · 2F ${d.roleZh}]`,
-              `请立刻调用 invoke_subagent(TypeName: "${agentType}") 执行老板直派任务：`,
-              `- 项目：${p.title} (projectId: ${p.id})`,
-              `- 本地物理路径：${p.workspacePath || "(未绑定)"}`,
-              `- 负责岗位：${d.roleZh} (departmentId: ${d.id})`,
-              `- 任务要求：${t}`,
-              ``,
-              `执行与状态回写要求：`,
-              `1. 务必基于真实项目目录调研与执行。`,
-              `2. 在思考、发现关键问题和完工时，调用 report_agent_thought(actor: "${d.id}", projectId: "${p.id}", status, phase, currentTask, thought) 实时回写状态和思考逻辑到 Pixel Tower HQ。`,
-              `3. 完成后调用 update_department_thread(projectId: "${p.id}", departmentId: "${d.id}", status: "done", currentTask: "已完成并汇报")，并在对话中向老板汇报结果。`,
-            ].join("\n");
-            await dispatchToRealAgent(promptText, `${d.roleZh} 接单干活`);
+            await spawnIndependentRoleConversation({
+              actor: d.id,
+              projectId: p.id,
+              task: t,
+              model: d.tier || "pro",
+              fromActor: "boss",
+              label: `${d.roleZh}`,
+            });
           }
         };
-        const bWb = document.createElement("button"); bWb.className = "primary"; bWb.textContent = "🖥️ 项目工作台";
+        const bHo = document.createElement("button"); bHo.textContent = "🔀 流转给下游";
+        bHo.onclick = () => openHandoffDialog(d.id, d.roleZh, p, d.liveTelemetry?.latestReply || d.currentTask);
+        const bWb = document.createElement("button"); bWb.className = "primary"; bWb.textContent = "🖥️ 工作台";
         bWb.onclick = () => openWorkbench(p.id, "gantt");
-        const bPath = document.createElement("button"); bPath.textContent = "📂 绑定物理路径";
+        const bPath = document.createElement("button"); bPath.textContent = "📂 路径";
         bPath.onclick = () => editProjectWorkspace(p);
-        const bHire = document.createElement("button"); bHire.className = "orange-btn"; bHire.textContent = "🦺 招 1 外包";
+        const bHire = document.createElement("button"); bHire.className = "orange-btn"; bHire.textContent = "🦺 招外包";
         bHire.onclick = () => hireHotfixContractor(p);
         const bRig = document.createElement("button"); bRig.textContent = d.rig === "mac" ? "🔥 换 5090" : "🍎 换 Mac";
         bRig.onclick = () => { d.rig = d.rig === "mac" ? "rtx5090" : "mac"; renderInspector(); };
-        const bFire = document.createElement("button"); bFire.className = "danger"; bFire.textContent = "🚪 解雇主管";
+        const bFire = document.createElement("button"); bFire.className = "danger"; bFire.textContent = "🚪 解雇";
         bFire.onclick = async () => {
           if (p.departments.length <= 1) { showToast("至少要保留 1 位主管坐镇项目哦！"); return; }
           if (await showConfirmDialog(`确定解雇 [${d.roleZh}] 吗？`, "🚪 解雇主管确认")) {
@@ -1115,22 +1209,32 @@
             refreshUI();
           }
         };
-        act.append(bAssign, bWb, bPath, bHire, bRig, bFire);
+        act.append(bAssign, bHo, bWb, bPath, bHire, bRig, bFire);
         document.getElementById("inspLogs").innerHTML = (d.logs || []).slice(0, 8).map((l) => `<li>${esc(l)}</li>`).join("");
         return;
       }
     }
+    const curP = activeProjects().find((x) => x.id === active2FProjectId) || state.projects[0];
     document.getElementById("inspTitle").textContent = `🦺 ${state.neon.name}`;
-    renderStatusAndThoughts(state.neon.status, state.neon.thoughts, "包工头一号统筹派单与思考记录会显示在这里。");
+    renderStatusAndThoughts(state.neon, "包工头一号独立对话统筹派单与思考链会显示在这里。");
     document.getElementById("inspMeta").textContent = `${state.neon.title} · 电脑: ${state.neon.rig === "mac" ? "🍎 Mac" : "🔥 RTX 5090"}`;
     document.getElementById("inspTask").textContent = state.neon.currentTask;
-    const bMeet = document.createElement("button"); bMeet.className = "gold-btn"; bMeet.textContent = state.meetingActive ? "🛑 结束日报会" : "🎙️ 召开日报会";
+    const bNeonOrder = document.createElement("button"); bNeonOrder.className = "primary"; bNeonOrder.textContent = "🚀 派氖喵独立对话统筹";
+    bNeonOrder.onclick = async () => {
+      const order = await showPromptDialog("下达给包工头一号氖喵的统筹指令（将开启氖喵独立对话并自动向下游派单）：", "", "🦺 派氖喵独立对话统筹", "例如：统筹 SZMOM 重构排期，拆解任务分别流转给产品与架构主管");
+      if (order && order.trim()) {
+        await spawnIndependentRoleConversation({ actor: "neon", projectId: curP?.id || null, task: order.trim(), model: "pro", fromActor: "boss", label: "3F 包工头氖喵" });
+      }
+    };
+    const bHo = document.createElement("button"); bHo.textContent = "🔀 流转下游";
+    bHo.onclick = () => openHandoffDialog("neon", "3F 氖喵", curP, state.neon.liveTelemetry?.latestReply || state.neon.currentTask);
+    const bMeet = document.createElement("button"); bMeet.className = "gold-btn"; bMeet.textContent = state.meetingActive ? "🛑 结束日报会" : "🎙️ 日报会";
     bMeet.onclick = () => toggleMeeting();
     const bCof = document.createElement("button"); bCof.className = "orange-btn"; bCof.textContent = "☕ 请喝咖啡";
     bCof.onclick = () => treatFloorCoffee();
     const bRig = document.createElement("button"); bRig.textContent = state.neon.rig === "mac" ? "🔥 换 5090" : "🍎 换 Mac";
     bRig.onclick = () => { state.neon.rig = state.neon.rig === "mac" ? "rtx5090" : "mac"; renderInspector(); };
-    act.append(bMeet, bCof, bRig);
+    act.append(bNeonOrder, bHo, bMeet, bCof, bRig);
     document.getElementById("inspLogs").innerHTML = (state.neon.logs || []).slice(0, 8).map((l) => `<li>${esc(l)}</li>`).join("");
   }
 
@@ -1218,9 +1322,68 @@
     }
   }
 
+  async function spawnIndependentRoleConversation({ actor, projectId, task, model, handoffContext = "", fromActor = "boss", label = actor }) {
+    if (!hostConnected) {
+      showToast("ℹ️ 本地演示模式：请在 Antigravity 对话中用 /office-view 打开，以启动真实独立角色对话。");
+      return null;
+    }
+    // 1. Ask MCP server to prepare/spawn via Antigravity ConversationService (if env available)
+    const res = await callHostTool("dispatch_role_task", {
+      actor,
+      projectId: projectId || undefined,
+      task,
+      model: model || undefined,
+      handoffContext: handoffContext || undefined,
+      fromActor,
+    });
+    const dispatch = res?.structuredContent?.lastDispatch;
+    if (dispatch && dispatch.spawnedVia === "conversation_service" && dispatch.conversationId) {
+      showToast(`💬 已为 [${label}] 开启独立对话 (${dispatch.conversationId.slice(0, 8)} · ${dispatch.model})，真模型正在执行！`);
+      refreshUI();
+      return dispatch.conversationId;
+    }
+
+    // 2. Spawn a REAL independent background conversation directly via Antigravity MCP Apps `ui/message` (target: "new")
+    const promptText = dispatch?.prompt || task;
+    const targetModel = dispatch?.model || model || "pro";
+    const title = dispatch?.title || `[PixelHQ] ${label}`;
+    if (!hostCapabilities || !hostCapabilities.message) {
+      showToast("⚠️ 当前为全局视图（无对话上下文），请在对话中输入 /office-view 从侧栏打开以开启独立对话！");
+      return null;
+    }
+    try {
+      const msgRes = await sendHostRequest("ui/message", {
+        role: "user",
+        content: [{ type: "text", text: promptText }],
+        _meta: { "com.google.antigravity/message": { target: "new" } },
+      }, 12000);
+      const newConvId = msgRes?._meta?.["com.google.antigravity/message"]?.conversationId || null;
+      if (newConvId) {
+        await callHostTool("bind_actor_conversation", {
+          actor,
+          projectId: projectId || undefined,
+          conversationId: newConvId,
+          model: targetModel,
+          task,
+          title,
+          fromActor,
+        });
+        showToast(`💬 已为 [${label}] 开启独立后台对话 (${newConvId.slice(0, 8)})！实时思考链与工具轨迹已接入！`);
+        refreshUI();
+        return newConvId;
+      }
+      showToast(`🚀 已派发给 [${label}]，独立对话已启动`);
+      return null;
+    } catch (err) {
+      showToast(`⚠️ 后台独立对话受限 (${err.message})，回退到当前对话执行`);
+      await dispatchToRealAgent(promptText, label);
+      return null;
+    }
+  }
+
   function callHostTool(name, args = {}) {
     if (!hostConnected) return Promise.resolve(null);
-    const isWrite = name !== "get_hq_state" && name !== "open_pixel_office";
+    const isWrite = name !== "get_hq_state" && name !== "open_pixel_office" && name !== "sync_agent_conversations";
     if (isWrite) inFlightWrites++;
     return new Promise((resolve) => {
       const id = ++mcpReqId;
@@ -1343,7 +1506,7 @@
         },
       });
       setInterval(() => {
-        if (hostConnected && inFlightWrites === 0) callHostTool("get_hq_state", {});
+        if (hostConnected && inFlightWrites === 0) callHostTool("sync_agent_conversations", {});
       }, 2500);
     }
   }
@@ -2374,8 +2537,8 @@
       active2FProjectId = p.id;
       currentFloor = "2F";
     }
-    broadcastBanner = { text: `🚀 散会！纪要已归档，正在唤醒 ${dispatchedCount} 名真 AI 回工位干活！`, timer: 420 };
-    spawnFloatText(400, 160, `🚀 散会！${dispatchedCount} 人领命真干活！`, "#22c55e");
+    broadcastBanner = { text: `🚀 散会！正在为 ${dispatchedCount} 名参会角色分别开启独立后台对话！`, timer: 420 };
+    spawnFloatText(400, 160, `💬 已启动 ${dispatchedCount} 个独立角色对话！`, "#22c55e");
     refreshUI();
     await callHostTool("dismiss_meeting_and_dispatch", {
       meetingId: id,
@@ -2385,18 +2548,20 @@
       archiveMinutes: true,
       actionItems: finalItems,
     });
-    const tasksSummary = finalItems.map((it, idx) => `${idx + 1}. [${it.assignee} / ${it.departmentId}] ${it.task}`).join("\n");
-    const promptText = [
-      `[Pixel HQ 真干活派单 · 3F 散会行动清单 (${id})]`,
-      `- 项目：${p ? `${p.title} (projectId: ${p.id})` : "公司级专项"}`,
-      `- 本地物理路径：${p?.workspacePath || "(未绑定)"}`,
-      `- 会议目标：${goalText}`,
-      `- 待办拆解：`,
-      tasksSummary,
-      ``,
-      `请按上述清单并行唤醒对应的真实子 Agent（如 strategy-director、doc-control、各部门主管或 contractor-worker）真正开展调研与落地；每个角色开工、得出关键发现和完成后务必调用 report_agent_thought 实时回写状态与思考逻辑到 Pixel Tower HQ，最后在对话中汇总向老板汇报。`,
-    ].join("\n");
-    await dispatchToRealAgent(promptText, `3F 散会派发 ${dispatchedCount} 项任务`);
+    // Spawn an independent background conversation for each attendee's agreed action item!
+    for (const item of finalItems) {
+      if (!item || !item.departmentId || !item.task) continue;
+      const tier = (item.departmentId === "docControl" || item.departmentId === "design") ? "flash" : "pro";
+      await spawnIndependentRoleConversation({
+        actor: item.departmentId,
+        projectId: p?.id || null,
+        task: item.task,
+        model: tier,
+        handoffContext: `【3F 会议决议 (${id})】\n目标：${goalText}\n共识：${consensus}\n\n${finalMinutes}`,
+        fromActor: "meeting-3f",
+        label: item.assignee || item.departmentId,
+      });
+    }
   };
 
   // === Hire New Project Lead (➕ 招主管) ===

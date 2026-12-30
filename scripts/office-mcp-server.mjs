@@ -4,6 +4,7 @@
  * Zero-dependency Node.js ESM MCP + MCP Apps server.
  */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -150,6 +151,7 @@ function ensureRegistry() {
   if (!reg.docControl) reg.docControl = staff.docControl;
   if (!reg.executiveReviews) reg.executiveReviews = [];
   if (!reg.liveFeed) reg.liveFeed = [];
+  if (!reg.handoffs) reg.handoffs = [];
   if (!reg.hajimiVp.thoughts) reg.hajimiVp.thoughts = [];
   if (!reg.carbonQa.thoughts) reg.carbonQa.thoughts = [];
   if (!reg.director.thoughts) reg.director.thoughts = [];
@@ -255,9 +257,216 @@ function saveProject(proj) {
   return proj;
 }
 
+// === Antigravity Real Multi-Conversation & Transcript Telemetry Engine ===
+function getBrainDirs() {
+  const home = os.homedir();
+  return [
+    path.join(home, ".gemini", "antigravity", "brain"),
+    path.join(home, ".gemini", "antigravity-ide", "brain"),
+    path.join(home, ".gemini", "antigravity-cli", "brain"),
+  ];
+}
+
+function findTranscriptPath(conversationId) {
+  if (!isSafeId(conversationId)) return null;
+  for (const brainDir of getBrainDirs()) {
+    const p = path.join(brainDir, conversationId, ".system_generated", "logs", "transcript.jsonl");
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+function readConversationTelemetry(conversationId) {
+  const tp = findTranscriptPath(conversationId);
+  if (!tp) return null;
+  try {
+    const stat = fs.statSync(tp);
+    const maxBytes = 160 * 1024;
+    const start = Math.max(0, stat.size - maxBytes);
+    const fd = fs.openSync(tp, "r");
+    let raw = "";
+    try {
+      const buf = Buffer.alloc(stat.size - start);
+      fs.readSync(fd, buf, 0, buf.length, start);
+      raw = buf.toString("utf8");
+    } finally {
+      fs.closeSync(fd);
+    }
+    const lines = raw.split(/\r?\n/);
+    if (start > 0) lines.shift(); // drop truncated leading line
+
+    let model = "";
+    let totalInputTokens = 0;
+    let totalOutputTokens = 0;
+    let stepCount = 0;
+    let lastStatus = "";
+    let latestReply = "";
+    const thinkingSteps = [];
+    const recentTools = [];
+
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      let entry;
+      try { entry = JSON.parse(line); } catch { continue; }
+      if (typeof entry.step_index === "number" && entry.step_index + 1 > stepCount) {
+        stepCount = entry.step_index + 1;
+      }
+      if (entry.status) lastStatus = entry.status;
+      if (entry.model) model = entry.model;
+      if (typeof entry.input_tokens === "number") totalInputTokens += entry.input_tokens;
+      if (typeof entry.output_tokens === "number") totalOutputTokens += entry.output_tokens;
+      const t = String(entry.created_at || "").slice(11, 19);
+
+      if (typeof entry.thinking === "string" && entry.thinking.trim()) {
+        thinkingSteps.unshift({
+          step: entry.step_index ?? 0,
+          time: t,
+          model: entry.model || model,
+          text: entry.thinking.trim().slice(0, 700),
+        });
+      }
+      if (Array.isArray(entry.tool_calls)) {
+        for (const tc of entry.tool_calls) {
+          if (!tc || !tc.name) continue;
+          const argPreview = tc.args ? JSON.stringify(tc.args).slice(0, 120) : "";
+          recentTools.unshift({
+            step: entry.step_index ?? 0,
+            time: t,
+            name: tc.name,
+            summary: argPreview,
+          });
+        }
+      }
+      if (entry.source === "MODEL" && entry.type === "PLANNER_RESPONSE" && typeof entry.content === "string" && entry.content.trim()) {
+        latestReply = entry.content.trim().slice(0, 1400);
+      }
+    }
+
+    const ageMs = Date.now() - stat.mtimeMs;
+    const isRecentlyActive = ageMs < 15000 || (lastStatus && lastStatus !== "DONE");
+    return {
+      conversationId,
+      model: model || null,
+      totalInputTokens,
+      totalOutputTokens,
+      stepCount,
+      thinkingSteps: thinkingSteps.slice(0, 8),
+      recentTools: recentTools.slice(0, 10),
+      latestReply,
+      isRecentlyActive,
+      updatedAt: new Date(stat.mtimeMs).toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function enrichActorWithConversation(actorObj) {
+  if (!actorObj || !actorObj.conversationId) return actorObj;
+  const tel = readConversationTelemetry(actorObj.conversationId);
+  if (!tel) return actorObj;
+  const copy = { ...actorObj, liveTelemetry: tel };
+  const liveRunning = actorObj.runState === "RUN_STATE_RUNNING" || tel.isRecentlyActive;
+  if (liveRunning) {
+    const latestToolName = tel.recentTools[0]?.name || "";
+    copy.status = /edit|write|patch/i.test(latestToolName) ? "coding" : "thinking";
+    if (latestToolName) copy.currentTask = `${latestToolName} 执行中...`;
+  } else if (actorObj.runState === "RUN_STATE_IDLE" && tel.latestReply && (copy.status === "thinking" || copy.status === "working" || copy.status === "coding")) {
+    copy.status = "done";
+  }
+  return copy;
+}
+
+function hasConversationServiceEnv() {
+  return Boolean(process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN);
+}
+
+async function callConversationService(method, body = {}) {
+  const lsAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
+  const csrf = process.env.ANTIGRAVITY_CSRF_TOKEN;
+  if (!lsAddr || !csrf) {
+    return { ok: false, reason: "ANTIGRAVITY_LS_ADDRESS/ANTIGRAVITY_CSRF_TOKEN not in MCP server env" };
+  }
+  try {
+    const resp = await fetch(`http://${lsAddr}/product.v1.ConversationService/${method}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Connect-Protocol-Version": "1",
+        "x-antigravity-csrf-token": csrf,
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(5000),
+    });
+    const text = await resp.text();
+    let data = {};
+    try { data = JSON.parse(text); } catch { data = { raw: text }; }
+    if (!resp.ok) return { ok: false, reason: `HTTP ${resp.status}: ${data.message || text.slice(0, 160)}` };
+    return { ok: true, data };
+  } catch (err) {
+    return { ok: false, reason: err.message };
+  }
+}
+
+function resolveActorTarget(reg, actor, projectId = null) {
+  const pid = projectId || reg.activeProjectId;
+  const proj = pid ? loadProject(pid) : null;
+  if (actor === "director") return { target: reg.director, proj, label: "🧭 战略总监", agentFile: "strategy-director", defaultModel: "pro", isGlobal: true };
+  if (actor === "neon" || actor === "hajimi") return { target: reg.hajimiVp, proj, label: "🦺 包工头一号 · 氖喵", agentFile: "hajimi-vp", defaultModel: "pro", isGlobal: true };
+  if (actor === "carbon") return { target: reg.carbonQa, proj, label: "🔍 首席质检官 · 碳喵", agentFile: "carbon-qa", defaultModel: "pro", isGlobal: true };
+  if (actor === "docControl") return { target: reg.docControl, proj, label: "🗂️ 2F 文控专员", agentFile: "doc-control", defaultModel: "flash", isGlobal: true };
+  if (proj) {
+    const dept = (proj.departments || []).find((d) => d.id === actor);
+    if (dept) return { target: dept, proj, label: `${dept.icon || "🧑‍💼"} ${dept.roleZh}`, agentFile: dept.agent || "project-director", defaultModel: dept.tier || "pro", isGlobal: false };
+    const contractor = (proj.contractors || []).find((c) => c.id === actor);
+    if (contractor) return { target: contractor, proj, label: `🦺 ${contractor.label}`, agentFile: "contractor-worker", defaultModel: contractor.modelTier || "flash", isGlobal: false };
+  }
+  return null;
+}
+
+function buildIndependentRolePrompt({ actor, roleLabel, agentFile, project, task, handoffContext = "", fromActor = "" }) {
+  let persona = "";
+  try {
+    const ap = path.join(PLUGIN_ROOT, "agents", `${agentFile}.md`);
+    if (fs.existsSync(ap)) persona = fs.readFileSync(ap, "utf8").replace(/^---[\s\S]*?---\s*/, "").trim();
+  } catch {}
+  const lines = [
+    `# [Pixel HQ 独立角色对话] ${roleLabel} (actor: ${actor})`,
+    ``,
+    `你现在运行在 **Pixel HQ 分布式多对话架构** 下的专属独立对话中，请直接调用模型与工具真正执行本角色任务（不要模拟，直接读真实文件/写代码/输出结论）。`,
+  ];
+  if (persona) {
+    lines.push(``, `## 角色岗位说明书`, persona);
+  }
+  lines.push(
+    ``,
+    `## 本次任务上下文`,
+    `- **目标项目**：${project ? `${project.title} (projectId: ${project.id})` : "集团级"}`,
+    `- **项目物理目录**：${project?.workspacePath || "(未绑定物理路径，请先确认)"}`,
+  );
+  if (fromActor) lines.push(`- **上游流转来源**：${fromActor}`);
+  lines.push(`- **任务目标 / 老板指令**：${task}`);
+  if (handoffContext) {
+    lines.push(``, `## 上游交接内容与背景`, handoffContext);
+  }
+  lines.push(
+    ``,
+    `## 实时同步与下游流转规范（必须执行）`,
+    `1. **真实落地**：如果已绑定本地物理目录，请直接读取/分析该目录的真实代码与文档。`,
+    `2. **实时回写状态与思考结论**：在关键节点调用 Pixel HQ MCP 工具 \`report_agent_thought(actor: "${actor}"${project ? `, projectId: "${project.id}"` : ""}, status, phase, currentTask, thought)\`（开工 \`start\`/关键发现 \`finding\`/完工 \`complete\`），方便老板在大楼面板实时看到你的进展。`,
+    `3. **需要把任务流转给下游角色时**：调用 \`handoff_role_task(projectId: "${project?.id || ""}", fromActor: "${actor}", toActor: "<目标角色ID>", task: "<下游任务>", handoffContext: "<你的核心产出摘要>", model: "pro"|"flash")\`，系统将自动为下游角色开启独立对话继续执行！`,
+    `4. **产出登记**：战略总监请额外调用 \`submit_executive_review\`；文控请调用 \`publish_project_doc\`；外包工请调用 \`submit_contractor_work\`。`,
+  );
+  return lines.join("\n");
+}
+
 function buildSnapshot() {
   const reg = ensureRegistry();
-  const projects = (reg.projectIds || []).map((id) => loadProject(id)).filter(Boolean);
+  const projects = (reg.projectIds || []).map((id) => loadProject(id)).filter(Boolean).map((p) => ({
+    ...p,
+    departments: (p.departments || []).map((d) => enrichActorWithConversation(d)),
+    contractors: (p.contractors || []).map((c) => enrichActorWithConversation(c)),
+  }));
   const bossInbox = [];
   let activeContractors = 0;
   for (const p of projects) {
@@ -282,8 +491,12 @@ function buildSnapshot() {
       }
     }
     let pTok = 0, pUsd = 0, pRollbacks = 0;
+    for (const d of p.departments || []) {
+      if (d.liveTelemetry) pTok += (d.liveTelemetry.totalInputTokens || 0) + (d.liveTelemetry.totalOutputTokens || 0);
+    }
     for (const c of p.contractors || []) {
-      const tok = c.estTokens || (c.toolCalls || 0) * 1800;
+      const liveTok = c.liveTelemetry ? (c.liveTelemetry.totalInputTokens || 0) + (c.liveTelemetry.totalOutputTokens || 0) : 0;
+      const tok = liveTok || c.estTokens || (c.toolCalls || 0) * 1800;
       const usd = c.estCostUsd || Number(((c.toolCalls || 0) * 0.002).toFixed(4));
       pTok += tok; pUsd += usd;
       if (c.status === "rolled_back") pRollbacks++;
@@ -293,7 +506,19 @@ function buildSnapshot() {
     byProject.push({ projectId: p.id, floor: p.floor, title: p.title, workspacePath: p.workspacePath || "(未绑定目录)", estTokens: pTok, estCostUsd: Number(pUsd.toFixed(4)), rollbacks: pRollbacks });
   }
   const finance = { totalEstTokens, totalEstCostUsd: Number(totalEstCostUsd.toFixed(4)), headcountSaved: reg.stats?.totalDismissedContractors || 0, byProject };
-  return { ...reg, activeContractors, managerProjectCounts, finance, projects, bossInbox };
+  return {
+    ...reg,
+    hajimiVp: enrichActorWithConversation(reg.hajimiVp),
+    carbonQa: enrichActorWithConversation(reg.carbonQa),
+    director: enrichActorWithConversation(reg.director),
+    docControl: enrichActorWithConversation(reg.docControl),
+    conversationServiceAvailable: hasConversationServiceEnv(),
+    activeContractors,
+    managerProjectCounts,
+    finance,
+    projects,
+    bossInbox,
+  };
 }
 
 function summarizeSnapshot(snap) {
@@ -707,6 +932,63 @@ const TOOLS = [
     },
   },
   {
+    name: "bind_actor_conversation",
+    description: "Bind a real independent Antigravity conversationId to a Pixel HQ role so Pixel HQ tracks its live runState, real model thinking, tool calls, and token usage.",
+    inputSchema: {
+      type: "object",
+      required: ["actor", "conversationId"],
+      properties: {
+        actor: { type: "string" },
+        projectId: { type: "string" },
+        conversationId: { type: "string" },
+        model: { type: "string" },
+        task: { type: "string" },
+        title: { type: "string" },
+        fromActor: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "dispatch_role_task",
+    description: "Launch a real independent Antigravity conversation for a specific Pixel HQ role with chosen model tier ('pro', 'flash', 'flash_lite') to execute a task and bind its conversationId.",
+    inputSchema: {
+      type: "object",
+      required: ["actor", "task"],
+      properties: {
+        actor: { type: "string", description: "Role ID: 'director', 'neon', 'carbon', 'docControl', a departmentId, or a contractorId." },
+        projectId: { type: "string" },
+        task: { type: "string" },
+        model: { type: "string", enum: ["pro", "flash", "flash_lite"] },
+        handoffContext: { type: "string" },
+        fromActor: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "handoff_role_task",
+    description: "Route a task and upstream deliverables/context from one role's conversation to a downstream role's independent conversation (e.g. director -> architect -> contractor).",
+    inputSchema: {
+      type: "object",
+      required: ["fromActor", "toActor", "task"],
+      properties: {
+        projectId: { type: "string" },
+        fromActor: { type: "string" },
+        toActor: { type: "string" },
+        task: { type: "string" },
+        handoffContext: { type: "string" },
+        model: { type: "string", enum: ["pro", "flash", "flash_lite"] },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "sync_agent_conversations",
+    description: "Poll live runState (RUN_STATE_RUNNING / RUN_STATE_IDLE) and latest transcript thinking/tool calls for all bound per-role conversations.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
     name: "manage_department_roster",
     description: "Hire a new Project Lead, dismiss an existing Project Lead, or update a lead's task on a project floor.",
     inputSchema: {
@@ -726,12 +1008,192 @@ const TOOLS = [
   },
 ];
 
-function handleToolCall(name, toolArgs = {}) {
+async function handleToolCall(name, toolArgs = {}) {
   try {
+    if (name === "dispatch_role_task" || name === "handoff_role_task") {
+      return await handleAsyncRoleDispatch(name, toolArgs);
+    }
+    if (name === "sync_agent_conversations") {
+      return await handleSyncConversations();
+    }
     return withDataLock(() => handleToolCallLocked(name, toolArgs));
   } catch (err) {
     return { isError: true, content: [{ type: "text", text: `Pixel HQ tool error (${name}): ${err.message}` }] };
   }
+}
+
+async function handleAsyncRoleDispatch(name, toolArgs = {}) {
+  const actor = name === "handoff_role_task" ? toolArgs.toActor : toolArgs.actor;
+  const fromActor = name === "handoff_role_task" ? toolArgs.fromActor : (toolArgs.fromActor || "boss");
+  const task = String(toolArgs.task || "").trim();
+  const handoffContext = String(toolArgs.handoffContext || "").trim();
+
+  // Prepare role metadata & prompt under lock
+  const prep = withDataLock(() => {
+    const reg = ensureRegistry();
+    const resolved = resolveActorTarget(reg, actor, toolArgs.projectId);
+    if (!resolved) return { error: `Unknown role/actor: ${actor} (projectId: ${toolArgs.projectId || reg.activeProjectId})` };
+    const model = toolArgs.model || resolved.defaultModel || "pro";
+    const title = `[${resolved.proj ? resolved.proj.title : "PixelHQ"}] ${resolved.label}: ${task.slice(0, 24)}`;
+    const prompt = buildIndependentRolePrompt({
+      actor,
+      roleLabel: resolved.label,
+      agentFile: resolved.agentFile,
+      project: resolved.proj,
+      task,
+      handoffContext,
+      fromActor,
+    });
+    return { resolved, model, title, prompt, projectId: resolved.proj?.id || null };
+  });
+
+  if (prep.error) return { isError: true, content: [{ type: "text", text: prep.error }] };
+
+  // Try creating a REAL independent Antigravity conversation directly via ConversationService
+  let spawnedConvId = null;
+  let spawnedVia = "needs_ui_new_conversation";
+  let serviceNote = "";
+  if (hasConversationServiceEnv()) {
+    const createBody = {
+      title: prep.title,
+      model: prep.model,
+      tags: ["pixel-hq", ...(prep.projectId ? [prep.projectId] : []), actor],
+      prompt: [{ text: prep.prompt }],
+    };
+    if (process.env.ANTIGRAVITY_PROJECT_ID && process.env.ANTIGRAVITY_PROJECT_ID !== "outside-of-project") {
+      createBody.projectId = process.env.ANTIGRAVITY_PROJECT_ID;
+    }
+    const res = await callConversationService("CreateConversation", createBody);
+    if (res.ok && res.data?.conversation?.id) {
+      spawnedConvId = res.data.conversation.id;
+      spawnedVia = "conversation_service";
+    } else {
+      serviceNote = res.reason || "CreateConversation failed";
+    }
+  }
+
+  // Persist dispatch state & handoff record under lock
+  const snap = withDataLock(() => {
+    const reg = ensureRegistry();
+    const now = new Date().toISOString();
+    const ts = now.slice(11, 19);
+    const resolved = resolveActorTarget(reg, actor, prep.projectId);
+    if (resolved) {
+      const t = resolved.target;
+      t.status = "thinking";
+      t.modelTier = prep.model;
+      t.currentTask = task.slice(0, 28);
+      if (spawnedConvId) {
+        t.conversationId = spawnedConvId;
+        t.runState = "RUN_STATE_RUNNING";
+        t.conversationHistory = t.conversationHistory || [];
+        t.conversationHistory.unshift({ conversationId: spawnedConvId, title: prep.title, model: prep.model, task, createdAt: now });
+        t.conversationHistory = t.conversationHistory.slice(0, 10);
+      }
+      t.thoughts = t.thoughts || [];
+      t.thoughts.unshift({
+        time: ts,
+        isoTime: now,
+        phase: "start",
+        status: "thinking",
+        text: spawnedConvId
+          ? `已开启独立角色对话 (${spawnedConvId.slice(0, 8)} · ${prep.model})，开始执行：${task}`
+          : `已生成独立角色任务单 (${prep.model})，等待宿主开启独立后台对话：${task}`,
+      });
+      t.thoughts = t.thoughts.slice(0, 30);
+      t.logs = t.logs || [];
+      t.logs.unshift(`[${ts}] 🚀 派单 (${fromActor} → ${actor}, model=${prep.model}): ${task}`);
+      t.updatedAt = now;
+      if (actor === "director") t.brief = task;
+      if (!resolved.isGlobal && resolved.proj) saveProject(resolved.proj);
+    }
+    if (fromActor && fromActor !== "boss") {
+      reg.handoffs = reg.handoffs || [];
+      reg.handoffs.unshift({
+        id: `HO-${String(reg.handoffs.length + 1).padStart(3, "0")}`,
+        time: ts,
+        projectId: prep.projectId,
+        fromActor,
+        toActor: actor,
+        model: prep.model,
+        task,
+        conversationId: spawnedConvId,
+        createdAt: now,
+      });
+      reg.handoffs = reg.handoffs.slice(0, 40);
+    }
+    saveRegistry(reg);
+    return buildSnapshot();
+  });
+
+  const dispatchMeta = {
+    spawnedVia,
+    conversationId: spawnedConvId,
+    actor,
+    projectId: prep.projectId,
+    fromActor,
+    model: prep.model,
+    title: prep.title,
+    prompt: prep.prompt,
+    serviceNote,
+  };
+  return {
+    content: [{
+      type: "text",
+      text: spawnedConvId
+        ? `Dispatched ${actor} in real independent conversation ${spawnedConvId} (model: ${prep.model}).`
+        : `Prepared independent conversation dispatch for ${actor} (model: ${prep.model}). UI or host should spawn a new background conversation and call bind_actor_conversation.`,
+    }],
+    structuredContent: { ...snap, lastDispatch: dispatchMeta },
+  };
+}
+
+async function handleSyncConversations() {
+  const convMap = withDataLock(() => {
+    const reg = ensureRegistry();
+    const list = [];
+    for (const [actor, obj] of [["director", reg.director], ["neon", reg.hajimiVp], ["carbon", reg.carbonQa], ["docControl", reg.docControl]]) {
+      if (obj?.conversationId) list.push({ actor, projectId: null, conversationId: obj.conversationId });
+    }
+    for (const pid of reg.projectIds || []) {
+      const p = loadProject(pid);
+      if (!p) continue;
+      for (const d of p.departments || []) if (d.conversationId) list.push({ actor: d.id, projectId: p.id, conversationId: d.conversationId });
+      for (const c of p.contractors || []) if (c.conversationId) list.push({ actor: c.id, projectId: p.id, conversationId: c.conversationId });
+    }
+    return list;
+  });
+
+  const updates = [];
+  if (hasConversationServiceEnv()) {
+    for (const item of convMap) {
+      const r = await callConversationService("GetConversation", { conversationId: item.conversationId });
+      if (r.ok && r.data?.state?.runState) {
+        updates.push({ ...item, runState: r.data.state.runState, summary: r.data.state.summary || "" });
+      }
+    }
+  }
+
+  const snap = withDataLock(() => {
+    if (updates.length > 0) {
+      const reg = ensureRegistry();
+      const dirtyProjects = new Map();
+      for (const u of updates) {
+        const resolved = resolveActorTarget(reg, u.actor, u.projectId);
+        if (!resolved) continue;
+        resolved.target.runState = u.runState;
+        if (!resolved.isGlobal && resolved.proj) dirtyProjects.set(resolved.proj.id, resolved.proj);
+      }
+      for (const p of dirtyProjects.values()) saveProject(p);
+      saveRegistry(reg);
+    }
+    return buildSnapshot();
+  });
+
+  return {
+    content: [{ type: "text", text: `Synced ${convMap.length} bound role conversations (${updates.length} via ConversationService).` }],
+    structuredContent: snap,
+  };
 }
 
 function handleToolCallLocked(name, toolArgs = {}) {
@@ -965,6 +1427,60 @@ function handleToolCallLocked(name, toolArgs = {}) {
       content: [{ type: "text", text: `Meeting ${mid || "active"} dismissed! Minutes archived=${shouldArchive}, ${dispatched.length} attendees returned to workstations with new tasks.` }],
       structuredContent: buildSnapshot(),
     };
+  }
+
+  if (name === "bind_actor_conversation") {
+    if (!isSafeId(toolArgs.conversationId)) {
+      return { isError: true, content: [{ type: "text", text: `Invalid conversationId: ${toolArgs.conversationId}` }] };
+    }
+    const resolved = resolveActorTarget(reg, toolArgs.actor, toolArgs.projectId);
+    if (!resolved) {
+      return { isError: true, content: [{ type: "text", text: `Unknown actor "${toolArgs.actor}"` }] };
+    }
+    const t = resolved.target;
+    t.conversationId = toolArgs.conversationId;
+    t.runState = "RUN_STATE_RUNNING";
+    t.status = "thinking";
+    if (toolArgs.model) t.modelTier = toolArgs.model;
+    if (toolArgs.task) t.currentTask = String(toolArgs.task).slice(0, 28);
+    t.conversationHistory = t.conversationHistory || [];
+    t.conversationHistory.unshift({
+      conversationId: toolArgs.conversationId,
+      title: toolArgs.title || `${resolved.label}`,
+      model: toolArgs.model || resolved.defaultModel,
+      task: toolArgs.task || t.currentTask || "",
+      createdAt: now,
+    });
+    t.conversationHistory = t.conversationHistory.slice(0, 10);
+    t.thoughts = t.thoughts || [];
+    t.thoughts.unshift({
+      time: ts,
+      isoTime: now,
+      phase: "start",
+      status: "thinking",
+      text: `已绑定独立后台对话 (${toolArgs.conversationId.slice(0, 8)} · ${toolArgs.model || resolved.defaultModel})，真实模型正在运行中！`,
+    });
+    t.logs = t.logs || [];
+    t.logs.unshift(`[${ts}] 💬 已启动独立对话 ${toolArgs.conversationId.slice(0, 8)} (${toolArgs.model || resolved.defaultModel})`);
+    t.updatedAt = now;
+    if (!resolved.isGlobal && resolved.proj) saveProject(resolved.proj);
+    if (toolArgs.fromActor && toolArgs.fromActor !== "boss") {
+      reg.handoffs = reg.handoffs || [];
+      reg.handoffs.unshift({
+        id: `HO-${String(reg.handoffs.length + 1).padStart(3, "0")}`,
+        time: ts,
+        projectId: resolved.proj?.id || null,
+        fromActor: toolArgs.fromActor,
+        toActor: toolArgs.actor,
+        model: toolArgs.model || resolved.defaultModel,
+        task: toolArgs.task || "",
+        conversationId: toolArgs.conversationId,
+        createdAt: now,
+      });
+      reg.handoffs = reg.handoffs.slice(0, 40);
+    }
+    saveRegistry(reg);
+    return { content: [{ type: "text", text: `Bound conversation ${toolArgs.conversationId} to ${resolved.label}.` }], structuredContent: buildSnapshot() };
   }
 
   if (name === "report_agent_thought") {
@@ -1446,7 +1962,7 @@ function handleToolCallLocked(name, toolArgs = {}) {
 }
 
 function sendJson(obj) { process.stdout.write(JSON.stringify(obj) + "\n"); }
-function handleMessage(msg) {
+async function handleMessage(msg) {
   if (!msg || typeof msg !== "object" || msg.id === undefined || msg.id === null) return;
   const { id, method, params } = msg;
   if (method === "initialize") {
@@ -1455,7 +1971,7 @@ function handleMessage(msg) {
   }
   if (method === "ping") { sendJson({ jsonrpc: "2.0", id, result: {} }); return; }
   if (method === "tools/list") { sendJson({ jsonrpc: "2.0", id, result: { tools: TOOLS } }); return; }
-  if (method === "tools/call") { sendJson({ jsonrpc: "2.0", id, result: handleToolCall(params?.name, params?.arguments || {}) }); return; }
+  if (method === "tools/call") { sendJson({ jsonrpc: "2.0", id, result: await handleToolCall(params?.name, params?.arguments || {}) }); return; }
   if (method === "resources/list") { sendJson({ jsonrpc: "2.0", id, result: { resources: [{ uri: OFFICE_UI_URI, name: "Pixel Tower HQ", description: "Interactive multi-project pixel skyscraper with ephemeral contractors", mimeType: "text/html;profile=mcp-app" }] } }); return; }
   if (method === "resources/read") {
     if (params?.uri === OFFICE_UI_URI) {
@@ -1470,6 +1986,7 @@ function handleMessage(msg) {
 }
 
 let buffer = "";
+let msgQueue = Promise.resolve();
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
   buffer += chunk;
@@ -1478,6 +1995,13 @@ process.stdin.on("data", (chunk) => {
     const line = buffer.slice(0, nl).trim();
     buffer = buffer.slice(nl + 1);
     if (!line) continue;
-    try { handleMessage(JSON.parse(line)); } catch (err) { sendJson({ jsonrpc: "2.0", id: null, error: { code: -32700, message: `Parse error: ${err.message}` } }); }
+    let parsed;
+    try { parsed = JSON.parse(line); } catch (err) {
+      sendJson({ jsonrpc: "2.0", id: null, error: { code: -32700, message: `Parse error: ${err.message}` } });
+      continue;
+    }
+    msgQueue = msgQueue.then(() => handleMessage(parsed)).catch((err) => {
+      sendJson({ jsonrpc: "2.0", id: parsed?.id ?? null, error: { code: -32603, message: `Internal error: ${err.message}` } });
+    });
   }
 });

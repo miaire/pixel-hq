@@ -15,11 +15,17 @@
 - **🚀 Fast Lane (`热修快车道`)**: Small tweaks, copy edits, isolated hotfixes -> Project Lead or 1 contractor -> quick smoke verification -> done (skips Strategy Director and heavy 4-step QA).
 - **🏛️ Heavy Track (`重型立项全流程`)**: Major features or new projects -> Master Plan -> Contractors -> Independent QA 4-step SOP -> Dual-Cat Review -> Doc Control archive -> Boss Acceptance Checklist.
 
-## Live AI Execution Engine (`[Pixel HQ 真干活派单]`)
-When the Boss triggers an action in the Pixel Tower HQ UI (sent into the conversation via MCP Apps `ui/message` prefixed with `[Pixel HQ 真干活派单]`):
-1. **Actually Execute**: Immediately invoke the specified real subagent (`strategy-director`, `doc-control`, `carbon-qa`, department lead, or `contractor-worker`) and inspect real files in the project's bound `workspacePath`.
-2. **Stream Live Status & Reasoning**: Call `report_agent_thought(actor, projectId?, status, phase, currentTask, thought)` at start (`phase: "start", status: "thinking"`), key findings (`phase: "finding"`), and completion (`phase: "complete", status: "done"`) so the Boss can watch real-time working status and thinking logic directly inside Pixel Tower HQ.
-3. **Report Clearly in Chat**: Present the concrete findings, reasoning, and recommendations to the Boss in the conversation.
+## Distributed Multi-Conversation Agent Engine (`v2.6+`)
+Pixel HQ is a **multi-conversation distributed agent orchestration system** — every role (`director`, `neon`, `carbon`, `docControl`, each 2F Project Lead, and each ephemeral `contractor-worker`) runs in **its own independent Antigravity conversation** invoking real models (`pro` / `flash` / `flash_lite`):
+1. **Per-Role Independent Conversations**:
+   - Dispatch tasks via `dispatch_role_task(actor, projectId?, task, model?, handoffContext?)` (launches directly via Antigravity `ConversationService/CreateConversation` when available, or returns a role prompt for the UI to spawn via `ui/message` with `_meta["com.google.antigravity/message"].target = "new"` and register via `bind_actor_conversation`).
+   - If you are running inside an independent role conversation (`[Pixel HQ 独立角色对话]`), execute directly using real file/shell tools on the project's bound `workspacePath`.
+2. **Cross-Role Task Handoff Chain (`handoff_role_task`)**:
+   - When an upstream role finishes analysis/planning/coding and needs to route work downstream (e.g., `director -> architect -> contractor -> carbon -> docControl`), call `handoff_role_task(projectId, fromActor, toActor, task, handoffContext, model)`.
+   - If `handoff_role_task` returns `spawnedVia: "needs_ui_new_conversation"` (because the MCP server process lacks `ANTIGRAVITY_LS_ADDRESS`), you MAY spawn the downstream role's independent conversation directly via Antigravity's `ConversationService/CreateConversation` API (see the `conversations` skill) using the returned `prompt`, `title`, and `model`, then call `bind_actor_conversation(actor: toActor, projectId, conversationId, model, task, fromActor)` so Pixel Tower HQ tracks it live.
+3. **Real-Time Status, Thinking & Tool Telemetry**:
+   - Pixel Tower HQ automatically reads each bound `conversationId`'s live `runState` (`sync_agent_conversations`) and real `transcript.jsonl` (`thinking`, `tool_calls`, `model`, `tokens`, `latestReply`).
+   - Call `report_agent_thought(actor, projectId?, status, phase, currentTask, thought)` at major milestones (`start`, `finding`, `complete`) for crisp executive highlights.
 
 ## Contractor Guardrails (Enforced by `hooks.json` & `scripts/hook-tracker.mjs`)
 1. **Termination Guard**: Dismissed or rolled-back contractors are immediately denied further tool calls.
