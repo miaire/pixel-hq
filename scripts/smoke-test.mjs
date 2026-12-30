@@ -83,17 +83,23 @@ try {
   const snapAfterRollback = mcpReplies[11].result.structuredContent;
   assert.equal(snapAfterRollback.activeContractors, 1, "Rolled-back contractor must not be counted as active");
 
-  // Daily report review & workspacePath update persistence
+  // Daily report review, workspacePath update & live thought streaming persistence
   const reportId = mcpReplies[9].result.structuredContent.projects[0].dailyReports[0].id;
   const reviewReplies = runMcpSequence([
     { jsonrpc: "2.0", id: 20, method: "tools/call", params: { name: "review_daily_report", arguments: { projectId: "proj-alpha", reportId, bossStatus: "read" } } },
     { jsonrpc: "2.0", id: 21, method: "tools/call", params: { name: "update_project_workspace", arguments: { projectId: "proj-alpha", workspacePath: "D:\\Projects\\Alpha-V2" } } },
+    { jsonrpc: "2.0", id: 22, method: "tools/call", params: { name: "report_agent_thought", arguments: { actor: "director", status: "thinking", phase: "finding", currentTask: "诊断核心架构缺陷", thought: "已读完核心模块，发现模块边界耦合与缺少幂等保护两个关键风险。" } } },
+    { jsonrpc: "2.0", id: 23, method: "tools/call", params: { name: "report_agent_thought", arguments: { actor: "lead-ai", projectId: "proj-alpha", status: "coding", phase: "progress", currentTask: "编写检索接口", thought: "正在实现混合检索打分器。" } } },
   ]);
   assert.equal(reviewReplies[0].result.structuredContent.projects[0].dailyReports[0].bossStatus, "read");
   assert.equal(reviewReplies[1].result.structuredContent.projects[0].workspacePath, "D:\\Projects\\Alpha-V2");
+  assert.equal(reviewReplies[2].result.structuredContent.director.status, "thinking");
+  assert.equal(reviewReplies[2].result.structuredContent.director.thoughts.length, 1);
+  assert.equal(reviewReplies[3].result.structuredContent.projects[0].departments.find((d) => d.id === "lead-ai").thoughts.length, 1);
+  assert.ok(reviewReplies[3].result.structuredContent.liveFeed.length >= 2, "liveFeed must record thought events");
   // Restore original workspacePath for hook tests below
   runMcpSequence([
-    { jsonrpc: "2.0", id: 22, method: "tools/call", params: { name: "update_project_workspace", arguments: { projectId: "proj-alpha", workspacePath: "C:\\Workspace\\Alpha" } } },
+    { jsonrpc: "2.0", id: 24, method: "tools/call", params: { name: "update_project_workspace", arguments: { projectId: "proj-alpha", workspacePath: "C:\\Workspace\\Alpha" } } },
   ]);
 
   // === 2. Hook Tracker Antigravity Protocol & Security Tests ===

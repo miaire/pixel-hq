@@ -51,7 +51,7 @@ function createProjectLedger(projectId, floor, title, objective, presetId = "sof
       id: d.id, name: d.name, roleZh: d.roleZh, icon: d.icon, agent: d.agent, tier: d.tier,
       rig: ["product", "frontend", "design"].includes(d.id) ? "mac" : "rtx5090",
       status: "idle", progress: 0, toolCalls: 0, consecutiveErrors: 0,
-      currentTask: "待发包（甲方主管）", modifiedFiles: [], threads: [],
+      currentTask: "待发包（甲方主管）", modifiedFiles: [], threads: [], thoughts: [],
       logs: [`[init] ${d.roleZh} 已接入 ${floor}F。`], updatedAt: now,
     })),
     contractors: [], // Ephemeral contractor pool for this floor!
@@ -76,6 +76,7 @@ function defaultExecutiveStaff() {
       status: "reviewing",
       rig: "rtx5090",
       currentTask: "巡检路径围栏、黑匣子锁与项目日报",
+      thoughts: [],
       logs: ["[init] 🔍 碳喵质检官已就位，路径围栏与黑匣子锁在线"],
     },
     director: {
@@ -86,6 +87,7 @@ function defaultExecutiveStaff() {
       currentTask: "按需待命（仅老大点名时介入）",
       brief: "只盯商业价值、ROI 与关键里程碑风险，不干预日常细节。",
       bossFocus: ["🎯 关键里程碑准时率 & ROI", "💰 活跃项目 vs 运维机柜算力占比", "🚨 真正需要老大拍板的 P0 风险"],
+      thoughts: [],
       logs: ["[init] 🧭 战略总监已就位（按需介入模式）"],
     },
     docControl: {
@@ -94,6 +96,7 @@ function defaultExecutiveStaff() {
       status: "idle",
       rig: "mac",
       currentTask: "待命整理 PRD / API / SOP / 会议纪要",
+      thoughts: [],
       logs: ["[init] 🗂️ 2F 文控专员已就位，遵循单一有效版本 (SSOT) 规范"],
     },
   };
@@ -126,9 +129,11 @@ function ensureRegistry() {
         status: "idle",
         currentFloor: "PH",
         currentTask: "在顶层二把手室喝咖啡吃小鱼干，随时发包外包工干活 🫡",
+        thoughts: [],
         logs: ["[init] 包工头一号氖喵已上岗，外包劳务派遣池随时就绪！"],
       },
       ...staff,
+      liveFeed: [],
       projectIds: [],
       threadBindings: {},
       fileLocks: {},
@@ -144,6 +149,11 @@ function ensureRegistry() {
   if (!reg.director) reg.director = staff.director;
   if (!reg.docControl) reg.docControl = staff.docControl;
   if (!reg.executiveReviews) reg.executiveReviews = [];
+  if (!reg.liveFeed) reg.liveFeed = [];
+  if (!reg.hajimiVp.thoughts) reg.hajimiVp.thoughts = [];
+  if (!reg.carbonQa.thoughts) reg.carbonQa.thoughts = [];
+  if (!reg.director.thoughts) reg.director.thoughts = [];
+  if (!reg.docControl.thoughts) reg.docControl.thoughts = [];
   return reg;
 }
 
@@ -680,6 +690,23 @@ const TOOLS = [
     },
   },
   {
+    name: "report_agent_thought",
+    description: "Stream a real AI agent's live working status, current step, and reasoning/thinking logic into Pixel Tower HQ so the Boss can watch live progress in the UI.",
+    inputSchema: {
+      type: "object",
+      required: ["actor", "status", "thought"],
+      properties: {
+        actor: { type: "string", description: "Role ID: 'director', 'neon', 'carbon', 'docControl', a departmentId (e.g. 'product', 'architect', 'lead-xxx'), or a contractorId." },
+        projectId: { type: "string", description: "Required when actor is a departmentId or contractorId." },
+        status: { type: "string", enum: ["idle", "planning", "thinking", "coding", "working", "reviewing", "blocked", "done"] },
+        currentTask: { type: "string", description: "Short headline shown on the floating pixel task scroll." },
+        thought: { type: "string", description: "Detailed reasoning, code findings, or step-by-step thinking summary shown in the Inspector." },
+        phase: { type: "string", enum: ["start", "progress", "finding", "complete", "error"] },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: "manage_department_roster",
     description: "Hire a new Project Lead, dismiss an existing Project Lead, or update a lead's task on a project floor.",
     inputSchema: {
@@ -938,6 +965,66 @@ function handleToolCallLocked(name, toolArgs = {}) {
       content: [{ type: "text", text: `Meeting ${mid || "active"} dismissed! Minutes archived=${shouldArchive}, ${dispatched.length} attendees returned to workstations with new tasks.` }],
       structuredContent: buildSnapshot(),
     };
+  }
+
+  if (name === "report_agent_thought") {
+    const actor = String(toolArgs.actor || "").trim();
+    const phase = toolArgs.phase || "progress";
+    const entry = {
+      time: ts,
+      isoTime: now,
+      phase,
+      status: toolArgs.status,
+      text: String(toolArgs.thought || "").trim(),
+    };
+    const phaseIcon = phase === "start" ? "🚀" : phase === "finding" ? "💡" : phase === "complete" ? "✅" : phase === "error" ? "⚠️" : "🧠";
+    let actorLabel = actor;
+
+    const recordOnTarget = (target, label) => {
+      target.status = toolArgs.status;
+      if (toolArgs.currentTask) target.currentTask = toolArgs.currentTask;
+      target.thoughts = target.thoughts || [];
+      target.thoughts.unshift(entry);
+      target.thoughts = target.thoughts.slice(0, 30);
+      target.logs = target.logs || [];
+      target.logs.unshift(`[${ts}] ${phaseIcon} ${entry.text.slice(0, 120)}`);
+      target.logs = target.logs.slice(0, 40);
+      target.updatedAt = now;
+      actorLabel = label;
+    };
+
+    if (actor === "director") {
+      recordOnTarget(reg.director, "🧭 战略总监");
+      if (phase === "complete" && entry.text) reg.director.brief = entry.text;
+    } else if (actor === "neon" || actor === "hajimi") {
+      recordOnTarget(reg.hajimiVp, "🦺 氖喵");
+    } else if (actor === "carbon") {
+      recordOnTarget(reg.carbonQa, "🔍 碳喵");
+    } else if (actor === "docControl") {
+      recordOnTarget(reg.docControl, "🗂️ 文控专员");
+    } else {
+      const targetProj = toolArgs.projectId ? loadProject(toolArgs.projectId) : (reg.activeProjectId ? loadProject(reg.activeProjectId) : null);
+      if (!targetProj) {
+        return { isError: true, content: [{ type: "text", text: `Project not found for actor ${actor}: ${toolArgs.projectId}` }] };
+      }
+      const dept = (targetProj.departments || []).find((d) => d.id === actor);
+      const contractor = !dept ? (targetProj.contractors || []).find((c) => c.id === actor) : null;
+      if (dept) {
+        recordOnTarget(dept, `${dept.icon || "🧑‍💼"} ${dept.roleZh}`);
+        saveProject(targetProj);
+      } else if (contractor) {
+        recordOnTarget(contractor, `🦺 ${contractor.label}`);
+        saveProject(targetProj);
+      } else {
+        return { isError: true, content: [{ type: "text", text: `Unknown actor "${actor}" in project ${targetProj.id}` }] };
+      }
+    }
+
+    reg.liveFeed = reg.liveFeed || [];
+    reg.liveFeed.unshift({ time: ts, actor, actorLabel, phase, status: toolArgs.status, text: entry.text });
+    reg.liveFeed = reg.liveFeed.slice(0, 40);
+    saveRegistry(reg);
+    return { content: [{ type: "text", text: `Recorded live thought (${phase}/${toolArgs.status}) for ${actorLabel}.` }], structuredContent: buildSnapshot() };
   }
 
   const proj = toolArgs.projectId ? loadProject(toolArgs.projectId) : null;

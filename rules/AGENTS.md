@@ -15,6 +15,12 @@
 - **🚀 Fast Lane (`热修快车道`)**: Small tweaks, copy edits, isolated hotfixes -> Project Lead or 1 contractor -> quick smoke verification -> done (skips Strategy Director and heavy 4-step QA).
 - **🏛️ Heavy Track (`重型立项全流程`)**: Major features or new projects -> Master Plan -> Contractors -> Independent QA 4-step SOP -> Dual-Cat Review -> Doc Control archive -> Boss Acceptance Checklist.
 
+## Live AI Execution Engine (`[Pixel HQ 真干活派单]`)
+When the Boss triggers an action in the Pixel Tower HQ UI (sent into the conversation via MCP Apps `ui/message` prefixed with `[Pixel HQ 真干活派单]`):
+1. **Actually Execute**: Immediately invoke the specified real subagent (`strategy-director`, `doc-control`, `carbon-qa`, department lead, or `contractor-worker`) and inspect real files in the project's bound `workspacePath`.
+2. **Stream Live Status & Reasoning**: Call `report_agent_thought(actor, projectId?, status, phase, currentTask, thought)` at start (`phase: "start", status: "thinking"`), key findings (`phase: "finding"`), and completion (`phase: "complete", status: "done"`) so the Boss can watch real-time working status and thinking logic directly inside Pixel Tower HQ.
+3. **Report Clearly in Chat**: Present the concrete findings, reasoning, and recommendations to the Boss in the conversation.
+
 ## Contractor Guardrails (Enforced by `hooks.json` & `scripts/hook-tracker.mjs`)
 1. **Termination Guard**: Dismissed or rolled-back contractors are immediately denied further tool calls.
 2. **Work Order Path Fence**: Contractors cannot write outside `allowedPaths` (workspace-root-aware on POSIX & Windows).

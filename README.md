@@ -42,7 +42,7 @@ Click **「🏛️ 会议模式」** in the topbar (or invoke `/all-hands-meetin
 - **🚀 Fast Lane (`热修快车道`)**: Small tweaks & hotfixes → Project Lead / 1 Contractor → Quick smoke check → Done (skips Strategy Director & heavy 4-step QA).
 - **🏛️ Heavy Track (`重型立项全流程`)**: Major projects → Plan approval → Contractors → Independent QA 4-step SOP → Dual-Cat review → Doc Control archive → Boss Acceptance Checklist.
 
-## 🧰 Built-in Skills & MCP Server (29 Tools)
+## 🧰 Built-in Skills & MCP Server (30 Tools)
 
 | Skill | Purpose |
 | :--- | :--- |
