@@ -83,12 +83,18 @@ try {
   const snapAfterRollback = mcpReplies[11].result.structuredContent;
   assert.equal(snapAfterRollback.activeContractors, 1, "Rolled-back contractor must not be counted as active");
 
-  // Daily report review persistence
+  // Daily report review & workspacePath update persistence
   const reportId = mcpReplies[9].result.structuredContent.projects[0].dailyReports[0].id;
   const reviewReplies = runMcpSequence([
     { jsonrpc: "2.0", id: 20, method: "tools/call", params: { name: "review_daily_report", arguments: { projectId: "proj-alpha", reportId, bossStatus: "read" } } },
+    { jsonrpc: "2.0", id: 21, method: "tools/call", params: { name: "update_project_workspace", arguments: { projectId: "proj-alpha", workspacePath: "D:\\Projects\\Alpha-V2" } } },
   ]);
   assert.equal(reviewReplies[0].result.structuredContent.projects[0].dailyReports[0].bossStatus, "read");
+  assert.equal(reviewReplies[1].result.structuredContent.projects[0].workspacePath, "D:\\Projects\\Alpha-V2");
+  // Restore original workspacePath for hook tests below
+  runMcpSequence([
+    { jsonrpc: "2.0", id: 22, method: "tools/call", params: { name: "update_project_workspace", arguments: { projectId: "proj-alpha", workspacePath: "C:\\Workspace\\Alpha" } } },
+  ]);
 
   // === 2. Hook Tracker Antigravity Protocol & Security Tests ===
   // 2a. Allowed write inside allowedPaths with different Windows drive-letter casing

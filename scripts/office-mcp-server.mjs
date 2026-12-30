@@ -329,6 +329,19 @@ const TOOLS = [
     inputSchema: { type: "object", required: ["title", "objective"], properties: { projectId: { type: "string" }, title: { type: "string" }, objective: { type: "string" }, workspacePath: { type: "string", description: "Optional real local folder / Git repo root bound to this project floor." } }, additionalProperties: false },
   },
   {
+    name: "update_project_workspace",
+    description: "Bind or update the real local physical directory / Git repository path of an existing project floor.",
+    inputSchema: {
+      type: "object",
+      required: ["projectId", "workspacePath"],
+      properties: {
+        projectId: { type: "string" },
+        workspacePath: { type: "string", description: "Real local folder / Git repo root bound to this project floor." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: "switch_company_preset",
     description: "Switch Pixel Tower company preset and visual theme.",
     inputSchema: { type: "object", required: ["presetId"], properties: { presetId: { type: "string", enum: ["software-studio", "game-studio", "xianxia-sect"] }, theme: { type: "string", enum: ["midnight-hq", "warm-kairo", "xianxia-jade"] } }, additionalProperties: false },
@@ -733,7 +746,7 @@ function handleToolCallLocked(name, toolArgs = {}) {
       return { isError: true, content: [{ type: "text", text: `Project already exists: ${pid}` }] };
     }
     const proj = createProjectLedger(pid, floor, toolArgs.title, toolArgs.objective, reg.presetId);
-    proj.workspacePath = toolArgs.workspacePath || "";
+    proj.workspacePath = String(toolArgs.workspacePath || "").trim();
     saveProject(proj);
     reg.projectIds = [...(reg.projectIds || []), pid];
     reg.activeProjectId = pid;
@@ -929,6 +942,15 @@ function handleToolCallLocked(name, toolArgs = {}) {
 
   const proj = toolArgs.projectId ? loadProject(toolArgs.projectId) : null;
   if (!proj) return { isError: true, content: [{ type: "text", text: `Project not found: ${toolArgs.projectId}` }] };
+
+  if (name === "update_project_workspace") {
+    proj.workspacePath = String(toolArgs.workspacePath || "").trim();
+    saveProject(proj);
+    reg.hajimiVp.logs = reg.hajimiVp.logs || [];
+    reg.hajimiVp.logs.unshift(`[${ts}] 📂 绑定项目「${proj.title}」物理路径：${proj.workspacePath || "(已清空)"}`);
+    saveRegistry(reg);
+    return { content: [{ type: "text", text: `Updated workspacePath for ${proj.id}: ${proj.workspacePath || "(empty)"}` }], structuredContent: buildSnapshot() };
+  }
 
   if (name === "submit_master_plan") {
     proj.phase = "awaiting_plan_approval";

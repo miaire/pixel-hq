@@ -129,7 +129,7 @@
       <div class="wb-title" id="wbTitle">🖥️ 项目工作台</div>
       <div style="display:flex;gap:8px;align-items:center;">
         <span id="wbHealthBadge" class="tag tag-green">🟢 健康运行</span>
-        <span id="wbPathBadge" class="badge">📂 /workspace</span>
+        <button id="wbPathBadge" class="badge" title="点击绑定或修改项目本地物理路径" style="cursor:pointer;">📂 未绑定路径 ✏️</button>
         <button id="wbCloseBtn" class="danger">✖ 关闭</button>
       </div>
     </div>
@@ -205,7 +205,10 @@
   <div class="px-dialog">
     <h4 id="pxDialogTitle">提示</h4>
     <p id="pxDialogMsg"></p>
+    <div id="pxDialogLabel1" style="display:none;font-size:11px;color:#94a3b8;margin-bottom:4px;"></div>
     <input id="pxDialogInput" style="display:none;" />
+    <div id="pxDialogLabel2" style="display:none;font-size:11px;color:#94a3b8;margin-bottom:4px;"></div>
+    <input id="pxDialogInput2" style="display:none;" />
     <div class="px-dialog-actions">
       <button id="pxDialogCancel" style="display:none;">取消</button>
       <button id="pxDialogOk" class="primary">确定</button>
@@ -468,45 +471,80 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { el.style.display = "none"; }, 3200);
   }
-  function openPxDialog({ title = "提示", message = "", mode = "alert", defaultValue = "" }) {
+  function openPxDialog({ title = "提示", message = "", mode = "alert", defaultValue = "", placeholder = "", label1 = "", label2 = "", defaultValue2 = "", placeholder2 = "" }) {
     return new Promise((resolve) => {
       const modal = document.getElementById("pxDialogModal");
       const titleEl = document.getElementById("pxDialogTitle");
       const msgEl = document.getElementById("pxDialogMsg");
+      const lbl1 = document.getElementById("pxDialogLabel1");
       const inputEl = document.getElementById("pxDialogInput");
+      const lbl2 = document.getElementById("pxDialogLabel2");
+      const inputEl2 = document.getElementById("pxDialogInput2");
       const okBtn = document.getElementById("pxDialogOk");
       const cancelBtn = document.getElementById("pxDialogCancel");
       titleEl.textContent = title;
       msgEl.textContent = message;
-      inputEl.style.display = mode === "prompt" ? "block" : "none";
+      msgEl.style.display = message ? "block" : "none";
+      const isPrompt = mode === "prompt" || mode === "dual";
+      const isDual = mode === "dual";
+      lbl1.textContent = label1; lbl1.style.display = label1 ? "block" : "none";
+      inputEl.style.display = isPrompt ? "block" : "none";
       inputEl.value = defaultValue || "";
+      inputEl.placeholder = placeholder || "";
+      lbl2.textContent = label2; lbl2.style.display = isDual && label2 ? "block" : "none";
+      inputEl2.style.display = isDual ? "block" : "none";
+      inputEl2.value = defaultValue2 || "";
+      inputEl2.placeholder = placeholder2 || "";
       cancelBtn.style.display = mode === "alert" ? "none" : "inline-block";
       modal.classList.add("open");
-      if (mode === "prompt") setTimeout(() => { inputEl.focus(); inputEl.select(); }, 20);
+      if (isPrompt) setTimeout(() => { inputEl.focus(); inputEl.select(); }, 20);
       else setTimeout(() => okBtn.focus(), 20);
 
+      const getVal = () => isDual ? { value1: inputEl.value, value2: inputEl2.value } : (mode === "prompt" ? inputEl.value : true);
+      const getCancel = () => (isPrompt ? null : false);
       const cleanup = (val) => {
         modal.classList.remove("open");
         okBtn.onclick = null;
         cancelBtn.onclick = null;
         modal.onclick = null;
         inputEl.onkeydown = null;
+        inputEl2.onkeydown = null;
         resolve(val);
       };
-      okBtn.onclick = () => cleanup(mode === "prompt" ? inputEl.value : true);
-      cancelBtn.onclick = () => cleanup(mode === "prompt" ? null : false);
-      modal.onclick = (e) => { if (e.target === modal) cleanup(mode === "prompt" ? null : false); };
-      inputEl.onkeydown = (e) => {
-        if (e.key === "Enter") cleanup(inputEl.value);
-        else if (e.key === "Escape") cleanup(null);
+      okBtn.onclick = () => cleanup(getVal());
+      cancelBtn.onclick = () => cleanup(getCancel());
+      modal.onclick = (e) => { if (e.target === modal) cleanup(getCancel()); };
+      const onKey = (e) => {
+        if (e.key === "Enter") cleanup(getVal());
+        else if (e.key === "Escape") cleanup(getCancel());
       };
+      inputEl.onkeydown = onKey;
+      inputEl2.onkeydown = onKey;
     });
   }
-  function showPromptDialog(message, defaultValue = "", title = "输入信息") {
-    return openPxDialog({ title, message, mode: "prompt", defaultValue });
+  function showPromptDialog(message, defaultValue = "", title = "输入信息", placeholder = "") {
+    return openPxDialog({ title, message, mode: "prompt", defaultValue, placeholder });
   }
   function showConfirmDialog(message, title = "操作确认") {
     return openPxDialog({ title, message, mode: "confirm" });
+  }
+  async function editProjectWorkspace(p) {
+    if (!p) return;
+    const res = await showPromptDialog(
+      "输入项目在本地硬盘的真实物理目录（用于外包路径围栏和 Git 回滚基线）：",
+      p.workspacePath || "",
+      `📂 绑定物理路径 · ${p.title}`,
+      "例如：D:\\Projects\\my-app 或 C:\\Users\\...\\repo"
+    );
+    if (res === null) return;
+    const wp = res.trim();
+    p.workspacePath = wp;
+    if (wbProjectId === p.id && document.getElementById("wbModal").classList.contains("open")) {
+      renderWorkbench();
+    }
+    refreshUI();
+    showToast(wp ? `📂 已绑定物理路径：${wp}` : "📂 已清空项目物理路径");
+    await callHostTool("update_project_workspace", { projectId: p.id, workspacePath: wp });
   }
 
   // Workbench Modal state
@@ -567,7 +605,9 @@
     const p = state.projects.find((x) => x.id === wbProjectId);
     if (!p) return;
     document.getElementById("wbTitle").textContent = `🖥️ 项目工作台 · ${p.title} (${p.version || "v1.0"})`;
-    document.getElementById("wbPathBadge").textContent = `📂 ${p.workspacePath || "/workspace/" + p.id}`;
+    const pathBtn = document.getElementById("wbPathBadge");
+    pathBtn.textContent = p.workspacePath ? `📂 ${p.workspacePath} ✏️` : "📂 未绑定物理路径（点我设置）";
+    pathBtn.onclick = () => editProjectWorkspace(p);
     const hb = document.getElementById("wbHealthBadge");
     if (p.health === "red") { hb.className = "tag tag-red"; hb.textContent = "🔴 阻塞待拍板"; }
     else if (p.health === "yellow") { hb.className = "tag tag-orange"; hb.textContent = "🟡 关注 / 预警"; }
@@ -853,13 +893,15 @@
       const p = state.projects.find((x) => x.id === selectedEntity.projectId);
       if (p) {
         document.getElementById("inspTitle").textContent = `🖥️ 1F 机柜 · ${p.title}`;
-        document.getElementById("inspMeta").textContent = `版本: ${p.version} · 目录: ${p.workspacePath}`;
+        document.getElementById("inspMeta").textContent = `版本: ${p.version || "v1.0"} · 路径: ${p.workspacePath || "(未绑定)"}`;
         document.getElementById("inspTask").textContent = p.hotfixing ? "🔧 热修外包正在修补中..." : "🟢 绿灯托管中（零外包、零算力消耗）";
         const bWb = document.createElement("button"); bWb.className = "primary"; bWb.textContent = "🖥️ 打开工作台";
         bWb.onclick = () => openWorkbench(p.id, "gantt");
+        const bPath = document.createElement("button"); bPath.textContent = "📂 绑定物理路径";
+        bPath.onclick = () => editProjectWorkspace(p);
         const bHf = document.createElement("button"); bHf.className = "orange-btn"; bHf.textContent = "🔧 拉起热修外包";
         bHf.onclick = () => hireHotfixContractor(p);
-        act.append(bWb, bHf);
+        act.append(bWb, bPath, bHf);
         document.getElementById("inspLogs").innerHTML = (p.dailyReports || []).slice(0, 3).map((d) => `<li>[${d.date}] ${esc(d.completed[0] || "")}</li>`).join("");
         return;
       }
@@ -889,7 +931,7 @@
       const d = p?.departments.find((x) => x.id === selectedEntity.deptId);
       if (d) {
         document.getElementById("inspTitle").textContent = `${d.icon} ${d.roleZh} · ${p.title}`;
-        document.getElementById("inspMeta").textContent = `电脑: ${d.rig === "mac" ? "🍎 Mac" : "🔥 RTX 5090"} · 正式编制主管`;
+        document.getElementById("inspMeta").textContent = `电脑: ${d.rig === "mac" ? "🍎 Mac" : "🔥 RTX 5090"} · 路径: ${p.workspacePath || "(未绑定)"}`;
         document.getElementById("inspTask").textContent = d.currentTask;
         const bAssign = document.createElement("button"); bAssign.className = "gold-btn"; bAssign.textContent = "📋 老大直派任务";
         bAssign.onclick = async () => {
@@ -907,6 +949,8 @@
         };
         const bWb = document.createElement("button"); bWb.className = "primary"; bWb.textContent = "🖥️ 项目工作台";
         bWb.onclick = () => openWorkbench(p.id, "gantt");
+        const bPath = document.createElement("button"); bPath.textContent = "📂 绑定物理路径";
+        bPath.onclick = () => editProjectWorkspace(p);
         const bHire = document.createElement("button"); bHire.className = "orange-btn"; bHire.textContent = "🦺 招 1 外包";
         bHire.onclick = () => hireHotfixContractor(p);
         const bRig = document.createElement("button"); bRig.textContent = d.rig === "mac" ? "🔥 换 5090" : "🍎 换 Mac";
@@ -922,7 +966,7 @@
             refreshUI();
           }
         };
-        act.append(bAssign, bWb, bHire, bRig, bFire);
+        act.append(bAssign, bWb, bPath, bHire, bRig, bFire);
         document.getElementById("inspLogs").innerHTML = (d.logs || []).map((l) => `<li>${esc(l)}</li>`).join("");
         return;
       }
@@ -1404,11 +1448,17 @@
         ctx.fillText("➕ 立即立项新项目", 400, 298);
         hitRegions.push({ x: 305, y: 276, w: 190, h: 34, triggerNewProj: true });
       } else {
-        // Open Workbench button on top-right
-        ctx.fillStyle = "#854d0e"; ctx.fillRect(634, 8, 146, 22); ctx.strokeStyle = "#facc15"; ctx.strokeRect(634, 8, 146, 22);
-        ctx.fillStyle = "#fef9c3"; setFont(10, true); ctx.textAlign = "center";
-        ctx.fillText("🖥️ 打开项目工作台", 707, 23);
-        hitRegions.push({ x: 634, y: 8, w: 146, h: 22, openWb: proj.id });
+        // Bind Physical Path + Open Workbench buttons on top-right
+        ctx.fillStyle = proj.workspacePath ? "#14532d" : "#1e293b"; ctx.fillRect(634, 8, 66, 22);
+        ctx.strokeStyle = proj.workspacePath ? "#22c55e" : "#38bdf8"; ctx.strokeRect(634, 8, 66, 22);
+        ctx.fillStyle = proj.workspacePath ? "#bbf7d0" : "#93c5fd"; setFont(9, true); ctx.textAlign = "center";
+        ctx.fillText(proj.workspacePath ? "📂 改路径" : "📂 绑路径", 667, 23);
+        hitRegions.push({ x: 634, y: 8, w: 66, h: 22, editPath: proj.id });
+
+        ctx.fillStyle = "#854d0e"; ctx.fillRect(704, 8, 76, 22); ctx.strokeStyle = "#facc15"; ctx.strokeRect(704, 8, 76, 22);
+        ctx.fillStyle = "#fef9c3"; setFont(9, true); ctx.textAlign = "center";
+        ctx.fillText("🖥️ 工作台", 742, 23);
+        hitRegions.push({ x: 704, y: 8, w: 76, h: 22, openWb: proj.id });
 
         // Project Leads (paginated 8 per page so >8 leads NEVER overlap the bottom contractor row!)
         const dPageSize = 8;
@@ -1724,6 +1774,7 @@
     for (const h of hitRegions) {
       if (mx >= h.x && mx <= h.x + h.w && my >= h.y && my <= h.y + h.h) {
         if (h.openWb) { openWorkbench(h.openWb, "gantt"); return; }
+        if (h.editPath) { const ep = state.projects.find((x) => x.id === h.editPath); if (ep) editProjectWorkspace(ep); return; }
         if (h.openWbAccept) { openWorkbench(h.openWbAccept, "accept"); return; }
         if (h.qaPass) {
           const { p, q } = h.qaPass;
@@ -1770,19 +1821,27 @@
 
   async function createNewProjectInteractive() {
     const inp = document.getElementById("newProjInput");
-    let v = inp ? inp.value.trim() : "";
-    if (!v) {
-      const asked = await showPromptDialog("请输入要立项的新项目名称（例如：支付网关 / AI 客服中台）：", "", "➕ 立项新项目");
-      if (!asked || !asked.trim()) return;
-      v = asked.trim();
-    } else if (inp) {
-      inp.value = "";
-    }
+    const prefill = inp ? inp.value.trim() : "";
+    const res = await openPxDialog({
+      title: "➕ 立项新项目",
+      message: "填写项目名称与本地硬盘物理路径（物理路径也可立项后随时修改）：",
+      mode: "dual",
+      label1: "项目名称（必填）",
+      defaultValue: prefill,
+      placeholder: "例如：支付网关 / AI 客服中台",
+      label2: "本地物理路径 / Git 仓库目录（选填）",
+      defaultValue2: "",
+      placeholder2: "例如：D:\\Projects\\my-app 或 C:\\Users\\...\\repo",
+    });
+    if (!res || !res.value1 || !res.value1.trim()) return;
+    if (inp) inp.value = "";
+    const v = res.value1.trim();
+    const workspacePath = (res.value2 || "").trim();
     const id = `proj-${Date.now().toString(36).slice(-4)}`;
     const title = v.slice(0, 18);
     state.projects.unshift({
       id, title, version: "v0.1.0", phase: "executing", health: "green",
-      workspacePath: `/workspace/${id}`,
+      workspacePath,
       departments: DEPTS_TEMPLATE.map((d) => ({ ...d, status: "idle", progress: 0, currentTask: "待派发外包", logs: [`[init] 接手 ${title}`] })),
       contractors: [],
       gantt: [{ name: "需求拆解 & 排期", owner: "产品经理", start: 0, span: 30, pct: 25, color: "#38bdf8" }],
@@ -1792,9 +1851,9 @@
     });
     active2FProjectId = id; currentFloor = "2F"; deptPage = 0; contractorPage = 0;
     spawnFloatText(400, 180, `🏢 已立项「${title}」！`, "#22c55e");
-    showToast(`🏢 已立项「${title}」，进入 2F 研发层！`);
+    showToast(workspacePath ? `🏢 已立项「${title}」（📂 ${workspacePath}）` : `🏢 已立项「${title}」，进入 2F 研发层！`);
     refreshUI();
-    await callHostTool("create_project", { projectId: id, title, objective: `${title} 核心 MVP 交付` });
+    await callHostTool("create_project", { projectId: id, title, objective: `${title} 核心 MVP 交付`, workspacePath });
   }
   document.getElementById("btnNewProj").onclick = () => { createNewProjectInteractive(); };
   document.getElementById("newProjInput").addEventListener("keydown", (e) => {
