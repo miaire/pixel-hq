@@ -39,21 +39,63 @@ function createProjectLedger(projectId, floor, title, objective, presetId = "sof
     id: projectId,
     floor,
     title,
+    version: "v0.1.0",
     objective,
     phase: "planning",
+    health: "green",
     hasAlert: false,
     masterPlan: null,
     deliverySummary: null,
     director: { name: `${floor}F 项目总监`, status: "planning", currentTask: `正在拆解「${title}」外包方案...`, progress: 20 },
     departments: (preset?.departments || []).map((d) => ({
       id: d.id, name: d.name, roleZh: d.roleZh, icon: d.icon, agent: d.agent, tier: d.tier,
+      rig: ["product", "frontend", "design"].includes(d.id) ? "mac" : "rtx5090",
       status: "idle", progress: 0, toolCalls: 0, consecutiveErrors: 0,
       currentTask: "待发包（甲方主管）", modifiedFiles: [], threads: [],
       logs: [`[init] ${d.roleZh} 已接入 ${floor}F。`], updatedAt: now,
     })),
     contractors: [], // Ephemeral contractor pool for this floor!
+    gantt: [{ name: "需求拆解 & 排期", owner: "产品主管", start: 0, span: 30, pct: 20, color: "#38bdf8" }],
+    requirements: [],
+    bugs: [],
+    decisions: [],
+    docs: [],
+    qaQueue: [],
+    acceptanceChecklist: [],
+    dailyReports: [],
     createdAt: now,
     updatedAt: now,
+  };
+}
+
+function defaultExecutiveStaff() {
+  return {
+    carbonQa: {
+      name: "首席质检官 · 碳喵",
+      title: "3F 碳喵办公室 · 风控与日报审计",
+      status: "reviewing",
+      rig: "rtx5090",
+      currentTask: "巡检路径围栏、黑匣子锁与项目日报",
+      logs: ["[init] 🔍 碳喵质检官已就位，路径围栏与黑匣子锁在线"],
+    },
+    director: {
+      name: "战略总监",
+      title: "3F 总监室 · 按需介入 · 只看大局与老板视角",
+      status: "idle",
+      rig: "mac",
+      currentTask: "按需待命（仅老大点名时介入）",
+      brief: "只盯商业价值、ROI 与关键里程碑风险，不干预日常细节。",
+      bossFocus: ["🎯 关键里程碑准时率 & ROI", "💰 活跃项目 vs 运维机柜算力占比", "🚨 真正需要老大拍板的 P0 风险"],
+      logs: ["[init] 🧭 战略总监已就位（按需介入模式）"],
+    },
+    docControl: {
+      name: "文控专员",
+      title: "2F 文控工位 · 文档整理与受控归档",
+      status: "idle",
+      rig: "mac",
+      currentTask: "待命整理 PRD / API / SOP / 会议纪要",
+      logs: ["[init] 🗂️ 2F 文控专员已就位，遵循单一有效版本 (SSOT) 规范"],
+    },
   };
 }
 
@@ -62,6 +104,7 @@ function ensureRegistry() {
   if (!fs.existsSync(REGISTRY_PATH)) {
     const now = new Date().toISOString();
     const preset = getPreset("software-studio");
+    const staff = defaultExecutiveStaff();
     const reg = {
       officeName: "Pixel Tower HQ",
       version: "2.6.0",
@@ -75,15 +118,17 @@ function ensureRegistry() {
       activeProjectId: null,
       activeMeeting: null,
       meetings: [],
-      stats: { totalHiredContractors: 0, totalDismissedContractors: 0 },
+      executiveReviews: [],
+      stats: { totalHiredContractors: 0, totalDismissedContractors: 0, totalRollbacks: 0 },
       hajimiVp: {
-        name: "包工头一号 · 哈基米",
-        title: "二把手 / 荣誉二等兵兼外包总发包官",
+        name: "包工头一号 · 氖喵",
+        title: "二把手 / 包工头一号 · 统筹发包",
         status: "idle",
         currentFloor: "PH",
         currentTask: "在顶层二把手室喝咖啡吃小鱼干，随时发包外包工干活 🫡",
-        logs: ["[init] 包工头一号哈基米已上岗，外包劳务派遣池随时就绪！"],
+        logs: ["[init] 包工头一号氖喵已上岗，外包劳务派遣池随时就绪！"],
       },
+      ...staff,
       projectIds: [],
       threadBindings: {},
       fileLocks: {},
@@ -93,19 +138,38 @@ function ensureRegistry() {
     atomicWriteJson(REGISTRY_PATH, reg);
     return reg;
   }
-  return JSON.parse(fs.readFileSync(REGISTRY_PATH, "utf8"));
+  const reg = JSON.parse(fs.readFileSync(REGISTRY_PATH, "utf8"));
+  const staff = defaultExecutiveStaff();
+  if (!reg.carbonQa) reg.carbonQa = staff.carbonQa;
+  if (!reg.director) reg.director = staff.director;
+  if (!reg.docControl) reg.docControl = staff.docControl;
+  if (!reg.executiveReviews) reg.executiveReviews = [];
+  return reg;
 }
 
+const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+function isSafeId(id) {
+  return typeof id === "string" && SAFE_ID_RE.test(id);
+}
 
 const STATE_LOCK_PATH = path.join(DATA_DIR, ".hq-state.lock");
+let lockDepth = 0;
 
 function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 function withDataLock(fn) {
+  if (lockDepth > 0) {
+    lockDepth += 1;
+    try {
+      return fn();
+    } finally {
+      lockDepth -= 1;
+    }
+  }
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  const deadline = Date.now() + 1500;
+  const deadline = Date.now() + 2500;
   let fd = null;
   while (fd === null) {
     try {
@@ -120,16 +184,20 @@ function withDataLock(fn) {
             continue;
           }
         } catch {}
-        if (Date.now() >= deadline) break;
+        if (Date.now() >= deadline) {
+          throw new Error("Timed out acquiring Pixel HQ state lock (.hq-state.lock)");
+        }
         sleepSync(15);
       } else {
-        break;
+        throw err;
       }
     }
   }
+  lockDepth = 1;
   try {
     return fn();
   } finally {
+    lockDepth = 0;
     if (fd !== null) {
       try { fs.closeSync(fd); } catch {}
       try { fs.unlinkSync(STATE_LOCK_PATH); } catch {}
@@ -142,7 +210,19 @@ function atomicWriteJson(filePath, data) {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(data, null, 2), "utf8");
-    fs.renameSync(tmp, filePath);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        fs.renameSync(tmp, filePath);
+        return;
+      } catch (err) {
+        if ((err?.code === "EPERM" || err?.code === "EACCES") && attempt < 4) {
+          sleepSync(20 * (attempt + 1));
+          continue;
+        }
+        try { fs.unlinkSync(tmp); } catch {}
+        throw err;
+      }
+    }
   });
 }
 
@@ -153,10 +233,12 @@ function saveRegistry(reg) {
   return reg;
 }
 function loadProject(pid) {
+  if (!isSafeId(pid)) return null;
   const p = path.join(PROJECTS_DIR, `${pid}.json`);
   return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, "utf8")) : null;
 }
 function saveProject(proj) {
+  if (!isSafeId(proj?.id)) throw new Error(`Invalid projectId: ${proj?.id}`);
   proj.updatedAt = new Date().toISOString();
   fs.mkdirSync(PROJECTS_DIR, { recursive: true });
   atomicWriteJson(path.join(PROJECTS_DIR, `${proj.id}.json`), proj);
@@ -175,7 +257,7 @@ function buildSnapshot() {
       if (d.status === "blocked") bossInbox.push({ type: "alert", projectId: p.id, floor: p.floor, title: `${p.title} · ${d.roleZh}`, summary: d.currentTask });
     }
     for (const c of p.contractors || []) {
-      if (c.status !== "dismissed") activeContractors++;
+      if (c.status !== "dismissed" && c.status !== "rolled_back") activeContractors++;
       if (c.status === "over_budget") bossInbox.push({ type: "alert", projectId: p.id, floor: p.floor, title: `外包超预算 · ${c.label}`, summary: `${c.toolCalls}/${c.maxToolCalls} 步已中止` });
     }
   }
@@ -217,8 +299,6 @@ function summarizeSnapshot(snap) {
   return lines.join("\n");
 }
 
-const DEPT_ENUM = ["product", "architect", "frontend", "backend", "design", "qa", "security", "ops"];
-
 const TOOLS = [
   {
     name: "open_pixel_office",
@@ -228,7 +308,7 @@ const TOOLS = [
       ui: { resourceUri: OFFICE_UI_URI },
       "com.google.antigravity/ui": {
         entrypoints: [
-          { type: "aux_pane", title: "Pixel Tower HQ", tabKey: "resourceUri" },
+          { type: "aux_pane", title: "Pixel Tower HQ" },
           { type: "global", title: "Pixel Tower HQ" },
         ],
       },
@@ -236,11 +316,10 @@ const TOOLS = [
   },
   {
     name: "open_pixelhq_file",
-    description: "Host-invoked custom file viewer for .pixelhq.json configuration files.",
+    description: "Open Pixel Tower HQ view for a .pixelhq.json configuration file.",
     inputSchema: { type: "object", properties: { file: { type: "object" } } },
     _meta: {
       ui: { resourceUri: OFFICE_UI_URI },
-      "com.google.antigravity/ui": { entrypoints: [{ type: "file", title: "Pixel Tower Config Viewer", extensions: [".pixelhq.json"] }] },
     },
   },
   { name: "get_hq_state", description: "Return complete Pixel Tower HQ state including all projects, contractors, and Boss Inbox.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
@@ -261,7 +340,7 @@ const TOOLS = [
       type: "object", required: ["projectId", "summary", "assignments", "acceptanceCriteria"],
       properties: {
         projectId: { type: "string" }, summary: { type: "string" },
-        assignments: { type: "array", items: { type: "object", required: ["departmentId", "task"], properties: { departmentId: { type: "string", enum: DEPT_ENUM }, task: { type: "string" } } } },
+        assignments: { type: "array", items: { type: "object", required: ["departmentId", "task"], properties: { departmentId: { type: "string", minLength: 1 }, task: { type: "string" } } } },
         acceptanceCriteria: { type: "array", items: { type: "string" } },
       }, additionalProperties: false,
     },
@@ -279,7 +358,7 @@ const TOOLS = [
       required: ["projectId", "departmentId", "label", "task"],
       properties: {
         projectId: { type: "string" },
-        departmentId: { type: "string", enum: DEPT_ENUM },
+        departmentId: { type: "string", minLength: 1, description: "Department or custom Project Lead ID on the floor." },
         contractorId: { type: "string" },
         sessionId: { type: "string" },
         label: { type: "string", description: "Short contractor tag (e.g. '外包前端#1', '散修阵师')." },
@@ -341,8 +420,8 @@ const TOOLS = [
     inputSchema: {
       type: "object", required: ["projectId", "departmentId", "status", "currentTask"],
       properties: {
-        projectId: { type: "string" }, departmentId: { type: "string", enum: DEPT_ENUM },
-        status: { type: "string", enum: ["idle", "planning", "thinking", "coding", "meeting", "reviewing", "blocked", "done"] },
+        projectId: { type: "string" }, departmentId: { type: "string", minLength: 1 },
+        status: { type: "string", enum: ["idle", "planning", "thinking", "coding", "working", "meeting", "reviewing", "blocked", "done"] },
         currentTask: { type: "string" }, progress: { type: "number", minimum: 0, maximum: 100 },
         log: { type: "string" }, modifiedFiles: { type: "array", items: { type: "string" } },
       }, additionalProperties: false,
@@ -373,6 +452,20 @@ const TOOLS = [
         tomorrowPlan: { type: "array", items: { type: "string" } },
         blockers: { type: "array", items: { type: "string" } },
         carbonQaNote: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "review_daily_report",
+    description: "Boss marks a project's Daily Report as read or urgent.",
+    inputSchema: {
+      type: "object",
+      required: ["projectId", "reportId", "bossStatus"],
+      properties: {
+        projectId: { type: "string" },
+        reportId: { type: "string" },
+        bossStatus: { type: "string", enum: ["read", "urgent", "unread"] },
       },
       additionalProperties: false,
     },
@@ -594,6 +687,14 @@ const TOOLS = [
 ];
 
 function handleToolCall(name, toolArgs = {}) {
+  try {
+    return withDataLock(() => handleToolCallLocked(name, toolArgs));
+  } catch (err) {
+    return { isError: true, content: [{ type: "text", text: `Pixel HQ tool error (${name}): ${err.message}` }] };
+  }
+}
+
+function handleToolCallLocked(name, toolArgs = {}) {
   const reg = ensureRegistry();
   const now = new Date().toISOString();
   const ts = now.slice(11, 19);
@@ -625,6 +726,12 @@ function handleToolCall(name, toolArgs = {}) {
   if (name === "create_project") {
     const floor = (reg.projectIds || []).length + 1;
     const pid = toolArgs.projectId || `proj-${floor}f-${Date.now().toString(36).slice(-4)}`;
+    if (!isSafeId(pid)) {
+      return { isError: true, content: [{ type: "text", text: `Invalid projectId "${pid}". Use only letters, digits, '-' and '_' (max 64 chars).` }] };
+    }
+    if (loadProject(pid)) {
+      return { isError: true, content: [{ type: "text", text: `Project already exists: ${pid}` }] };
+    }
     const proj = createProjectLedger(pid, floor, toolArgs.title, toolArgs.objective, reg.presetId);
     proj.workspacePath = toolArgs.workspacePath || "";
     saveProject(proj);
@@ -653,6 +760,16 @@ function handleToolCall(name, toolArgs = {}) {
     };
     reg.executiveReviews.unshift(review);
     reg.executiveReviews = reg.executiveReviews.slice(0, 20);
+    if (reg.director) {
+      reg.director.status = "planning";
+      reg.director.brief = toolArgs.directive;
+      reg.director.currentTask = String(toolArgs.headline || toolArgs.directive).slice(0, 18);
+      if (Array.isArray(toolArgs.bossFocusMetrics) && toolArgs.bossFocusMetrics.length > 0) {
+        reg.director.bossFocus = toolArgs.bossFocusMetrics;
+      }
+      reg.director.logs = reg.director.logs || [];
+      reg.director.logs.unshift(`[${ts}] 🧭 战略批示 (${review.id})：${toolArgs.directive}`);
+    }
     saveRegistry(reg);
     return { content: [{ type: "text", text: `Executive review ${review.id} posted: ${review.headline}` }], structuredContent: buildSnapshot() };
   }
@@ -666,14 +783,27 @@ function handleToolCall(name, toolArgs = {}) {
       if (depId === "neon") {
         reg.hajimiVp.status = "coding";
         reg.hajimiVp.currentTask = item.task;
+        reg.hajimiVp.logs = reg.hajimiVp.logs || [];
         reg.hajimiVp.logs.unshift(`[${ts}] 🏛️ 散会领命 (${meetingId})：${item.task}`);
         dispatched.push(`氖喵: ${item.task}`);
       } else if (depId === "carbon") {
-        if (reg.carbonQa) {
-          reg.carbonQa.status = "reviewing";
-          reg.carbonQa.currentTask = item.task;
-        }
+        reg.carbonQa.status = "reviewing";
+        reg.carbonQa.currentTask = item.task;
+        reg.carbonQa.logs = reg.carbonQa.logs || [];
+        reg.carbonQa.logs.unshift(`[${ts}] 🏛️ 散会领命 (${meetingId})：${item.task}`);
         dispatched.push(`碳喵: ${item.task}`);
+      } else if (depId === "director") {
+        reg.director.status = "reviewing";
+        reg.director.currentTask = item.task;
+        reg.director.logs = reg.director.logs || [];
+        reg.director.logs.unshift(`[${ts}] 🏛️ 散会领命 (${meetingId})：${item.task}`);
+        dispatched.push(`战略总监: ${item.task}`);
+      } else if (depId === "docControl") {
+        reg.docControl.status = "working";
+        reg.docControl.currentTask = item.task;
+        reg.docControl.logs = reg.docControl.logs || [];
+        reg.docControl.logs.unshift(`[${ts}] 🏛️ 散会领命 (${meetingId})：${item.task}`);
+        dispatched.push(`文控专员: ${item.task}`);
       } else if (targetProj && Array.isArray(targetProj.departments)) {
         const dept = targetProj.departments.find((d) => d.id === depId || d.roleZh === item.assignee);
         if (dept) {
@@ -823,6 +953,9 @@ function handleToolCall(name, toolArgs = {}) {
 
   if (name === "hire_contractor") {
     const cid = toolArgs.contractorId || `ext-${Date.now().toString(36).slice(-4)}`;
+    if (!isSafeId(cid)) {
+      return { isError: true, content: [{ type: "text", text: `Invalid contractorId: ${cid}` }] };
+    }
     const contractor = {
       id: cid,
       departmentId: toolArgs.departmentId,
@@ -1000,6 +1133,15 @@ function handleToolCall(name, toolArgs = {}) {
     return { content: [{ type: "text", text: `Daily report submitted for ${proj.title} (${report.date}).` }], structuredContent: buildSnapshot() };
   }
 
+  if (name === "review_daily_report") {
+    const dr = (proj.dailyReports || []).find((x) => x.id === toolArgs.reportId);
+    if (!dr) return { isError: true, content: [{ type: "text", text: `Daily report not found: ${toolArgs.reportId}` }] };
+    dr.bossStatus = toolArgs.bossStatus;
+    if (toolArgs.bossStatus === "urgent") proj.health = "red";
+    saveProject(proj);
+    return { content: [{ type: "text", text: `Daily report ${dr.id} marked as ${dr.bossStatus}.` }], structuredContent: buildSnapshot() };
+  }
+
   if (name === "add_requirement") {
     proj.requirements = proj.requirements || [];
     const req = {
@@ -1123,14 +1265,27 @@ function handleToolCall(name, toolArgs = {}) {
       updatedAt: now.slice(0, 10),
     };
     proj.docs.unshift(doc);
+    if (reg.docControl) {
+      reg.docControl.status = "coding";
+      reg.docControl.currentTask = `已归档《${doc.title.slice(0, 14)}》`;
+      reg.docControl.logs = reg.docControl.logs || [];
+      reg.docControl.logs.unshift(`[${ts}] 🗂️ 归档 ${proj.title}《${doc.title}》(${doc.version})`);
+      saveRegistry(reg);
+    }
     saveProject(proj);
     return { content: [{ type: "text", text: `Published document ${doc.id}: ${doc.title} (${doc.version})` }], structuredContent: buildSnapshot() };
   }
 
-  if (name === "manage_department_roster") {
+    if (name === "manage_department_roster") {
     proj.departments = proj.departments || [];
     if (toolArgs.action === "hire") {
       const nid = toolArgs.departmentId || `lead-${Date.now().toString(36).slice(-4)}`;
+      if (!isSafeId(nid)) {
+        return { isError: true, content: [{ type: "text", text: `Invalid departmentId: ${nid}` }] };
+      }
+      if (proj.departments.some((d) => d.id === nid)) {
+        return { isError: true, content: [{ type: "text", text: `Department already exists: ${nid}` }] };
+      }
       const newLead = {
         id: nid,
         name: toolArgs.roleZh || "新主管",
@@ -1175,6 +1330,7 @@ function handleToolCall(name, toolArgs = {}) {
       saveProject(proj);
       return { content: [{ type: "text", text: `Updated task for ${d.roleZh}.` }], structuredContent: buildSnapshot() };
     }
+    return { isError: true, content: [{ type: "text", text: `Unknown roster action: ${toolArgs.action}` }] };
   }
 
   return { isError: true, content: [{ type: "text", text: `Unknown tool: ${name}` }] };
@@ -1185,7 +1341,7 @@ function handleMessage(msg) {
   if (!msg || typeof msg !== "object" || msg.id === undefined || msg.id === null) return;
   const { id, method, params } = msg;
   if (method === "initialize") {
-    sendJson({ jsonrpc: "2.0", id, result: { protocolVersion: "2024-11-05", capabilities: { tools: {}, resources: {}, extensions: { "io.modelcontextprotocol/ui": {}, "com.google.antigravity/ui": { entrypoints: ["aux_pane", "global", "file"], tabKeys: ["resourceUri"] } } }, serverInfo: { name: "pixel-hq-office-hub", version: "2.6.0" } } });
+    sendJson({ jsonrpc: "2.0", id, result: { protocolVersion: "2024-11-05", capabilities: { tools: {}, resources: {}, extensions: { "io.modelcontextprotocol/ui": {}, "com.google.antigravity/ui": { entrypoints: ["aux_pane", "global"] } } }, serverInfo: { name: "pixel-hq-office-hub", version: "2.6.0" } } });
     return;
   }
   if (method === "ping") { sendJson({ jsonrpc: "2.0", id, result: {} }); return; }

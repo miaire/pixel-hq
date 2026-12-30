@@ -1,4 +1,4 @@
-name: Validate Pixel Tower HQ v1.1
+name: Validate Pixel HQ v2.6
 on: [push, pull_request]
 jobs:
   validate:
@@ -10,4 +10,6 @@ jobs:
       - run: |
           node --check scripts/office-mcp-server.mjs
           node --check scripts/hook-tracker.mjs
+          node --check scripts/smoke-test.mjs
           node -e "for (const f of ['plugin.json','mcp_config.json','hooks.json','presets/companies.json','sample.pixelhq.json']) JSON.parse(require('fs').readFileSync(f,'utf8'));"
+          node scripts/smoke-test.mjs

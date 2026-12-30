@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 /**
- * Pixel Tower HQ Lifecycle Hook Guard & Telemetry (v1.2.0 — Carbon-Audited Round 2)
+ * Pixel Tower HQ Lifecycle Hook Guard & Telemetry (v2.6.1 — Antigravity Protocol & Windows Hardened)
  * Hardening:
- * 1. Workspace-root-aware canonical path resolution (blocks ../ traversal, prefix collision, and outside-workspace abs paths; allows in-workspace abs paths)
- * 2. Shell escape guard: denies mutating/redirection shell commands for contractors bound by allowedPaths while allowing read-only test/lint commands
- * 3. Termination guard: immediately denies any tool call from a dismissed contractor
- * 4. Same-floor cross-contractor & cross-session file conflict locks + O_EXCL cross-process lockfile + atomic JSON writes + 60s TTL + Stop lock cleanup
+ * 1. Full Antigravity protojson payload support (`conversationId`, `toolCall.name`, `toolCall.args.Path`, `toolCall.args.CommandLine`, `workspacePaths`) with legacy fallback
+ * 2. Strict projectId validation preventing path traversal into projects/
+ * 3. Workspace-root-aware canonical path resolution with Windows drive-letter normalization
+ * 4. Shell escape guard covering both POSIX and Windows PowerShell/CMD mutating commands
+ * 5. Termination guard, budget cap, cross-process O_EXCL lockfile (fail-safe on lock contention), Windows atomic rename retry, and Stop lock cleanup
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -18,6 +19,11 @@ const dataDir = process.env.PLUGIN_DATA || path.join(process.cwd(), ".pixel-hq-d
 const registryPath = path.join(dataDir, "hq-registry.json");
 const lockFilePath = path.join(dataDir, ".hq-state.lock");
 const DEFAULT_LOCK_TTL_MS = 60_000;
+const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
+function isSafeId(id) {
+  return typeof id === "string" && SAFE_ID_RE.test(id);
+}
 
 function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -25,7 +31,7 @@ function sleepSync(ms) {
 
 function withDataLock(fn) {
   fs.mkdirSync(dataDir, { recursive: true });
-  const deadline = Date.now() + 1500;
+  const deadline = Date.now() + 2000;
   let fd = null;
   while (fd === null) {
     try {
@@ -42,10 +48,10 @@ function withDataLock(fn) {
         } catch {
           // Lock vanished between checks; retry immediately
         }
-        if (Date.now() >= deadline) break;
+        if (Date.now() >= deadline) return { __lockTimeout: true };
         sleepSync(15);
       } else {
-        break;
+        return { __lockTimeout: true };
       }
     }
   }
@@ -63,7 +69,19 @@ function atomicWriteJson(filePath, data) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2), "utf8");
-  fs.renameSync(tmp, filePath);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      fs.renameSync(tmp, filePath);
+      return;
+    } catch (err) {
+      if ((err?.code === "EPERM" || err?.code === "EACCES") && attempt < 4) {
+        sleepSync(20 * (attempt + 1));
+        continue;
+      }
+      try { fs.unlinkSync(tmp); } catch {}
+      throw err;
+    }
+  }
 }
 
 function readStdin() {
@@ -76,22 +94,57 @@ function readStdin() {
   });
 }
 
+function extractToolInput(payload) {
+  const tc = payload.toolCall || payload.tool_call || {};
+  return tc.args || tc.arguments || payload.tool_input || payload.toolInput || payload.arguments || {};
+}
+
+function extractToolName(payload) {
+  const tc = payload.toolCall || payload.tool_call || {};
+  return String(tc.name || payload.tool_name || payload.toolName || "");
+}
+
+function extractSessionId(payload) {
+  return String(
+    payload.conversationId ||
+    payload.conversation_id ||
+    payload.session_id ||
+    payload.sessionId ||
+    ""
+  );
+}
+
 function extractTargetFile(payload) {
-  const input = payload.tool_input || payload.toolInput || payload.arguments || {};
-  return input.file_path || input.path || input.TargetFile || input.target_file || null;
+  const input = extractToolInput(payload);
+  return (
+    input.Path ||
+    input.TargetFile ||
+    input.AbsolutePath ||
+    input.file_path ||
+    input.path ||
+    input.target_file ||
+    input.absolute_path ||
+    null
+  );
 }
 
 function extractShellCommand(payload) {
-  const input = payload.tool_input || payload.toolInput || payload.arguments || {};
-  return String(input.command || input.cmd || input.script || "");
+  const input = extractToolInput(payload);
+  return String(input.CommandLine || input.commandLine || input.command || input.cmd || input.script || "");
 }
 
 function toPosix(p) {
-  return String(p || "").replace(/\\/g, "/").trim();
+  const s = String(p || "").replace(/\\/g, "/").trim();
+  // Normalize Windows drive letter to lowercase so C:/foo and c:/foo compare consistently
+  return s.replace(/^([A-Za-z]):\//, (_, d) => `${d.toLowerCase()}:/`);
+}
+
+function isWindowsDrive(p) {
+  return /^[A-Za-z]:\//.test(p);
 }
 
 function isAbsoluteAny(p) {
-  return p.startsWith("/") || /^[A-Za-z]:\//.test(p);
+  return p.startsWith("/") || isWindowsDrive(p);
 }
 
 /**
@@ -106,6 +159,14 @@ function canonicalizeRelPath(rawPath, workspaceRoot = null) {
     if (!workspaceRoot) return null;
     const normRoot = path.posix.resolve(toPosix(workspaceRoot));
     const normAbs = path.posix.resolve(unified);
+    if (isWindowsDrive(normRoot) && isWindowsDrive(normAbs)) {
+      const rootLower = normRoot.toLowerCase().replace(/\/+$/, "");
+      const absLower = normAbs.toLowerCase().replace(/\/+$/, "");
+      if (absLower === rootLower || !absLower.startsWith(`${rootLower}/`)) {
+        return null;
+      }
+      return normAbs.slice(rootLower.length + 1).replace(/^\/+/, "").replace(/\/+$/, "");
+    }
     const rel = path.posix.relative(normRoot, normAbs);
     if (!rel || rel === "." || rel.startsWith("..") || isAbsoluteAny(rel)) {
       return null;
@@ -142,26 +203,36 @@ function isPathAllowed(targetFile, allowedPaths = [], workspaceRoot = null) {
   const norm = canonicalizeRelPath(targetFile, workspaceRoot);
   if (!norm) return false;
 
+  const isWin = isWindowsDrive(toPosix(workspaceRoot || "")) || isWindowsDrive(toPosix(targetFile || ""));
+  const cmpNorm = isWin ? norm.toLowerCase() : norm;
+
   return allowedPaths.some((entry) => {
     const cleanEntry = canonicalizeAllowEntry(entry);
     if (!cleanEntry) return false;
-    return norm === cleanEntry || norm.startsWith(`${cleanEntry}/`);
+    const cmpEntry = isWin ? cleanEntry.toLowerCase() : cleanEntry;
+    return cmpNorm === cmpEntry || cmpNorm.startsWith(`${cmpEntry}/`);
   });
 }
 
 // Denies shell commands that write/mutate files or reach outside workspace when contractor has allowedPaths fence
 const SHELL_MUTATION_PATTERNS = [
-  /(^|[;&|]\s*|\s)>{1,2}\s*\S/,                        // output redirection > or >>
-  /\btee\b/,                                           // tee write
-  /\b(rm|mv|cp|chmod|chown|truncate|dd|ln|mkdir|touch)\b/,
-  /\bsed\s+[^\n]*-i\b/,                                // in-place sed
-  /\bperl\s+[^\n]*-[^\s]*i/,                           // in-place perl
-  /\bgit\s+(checkout|reset|clean|apply|rm|mv)\b/,      // destructive git ops
-  /\b(writeFile|writeFileSync|unlinkSync|rmSync|appendFile)\b/,
-  /\bopen\s*\([^)]*['"][wax+]+['"]/,                   // python open(..., 'w'/'a')
-  /\b(os\.remove|os\.unlink|shutil\.rmtree)\b/,
-  /(^|\s)(\/etc\/|\/root\/|\/usr\/|\.\.\/)/,           // system paths or parent traversal
-  /(^|[\s/'"])\.env(\b|\.)/,                           // .env access
+  /(^|[;&|]\s*|\s)>{1,2}\s*\S/,                                     // output redirection > or >>
+  /\btee\b/i,                                                       // tee write (POSIX & PowerShell Tee-Object)
+  /\btee-object\b/i,
+  /\b(rm|mv|cp|chmod|chown|truncate|dd|ln|mkdir|touch)\b/,          // POSIX mutators
+  /\bsed\s+[^\n]*-i\b/,                                             // in-place sed
+  /\bperl\s+[^\n]*-[^\s]*i/,                                        // in-place perl
+  /\bgit\s+(checkout|reset|clean|apply|rm|mv)\b/i,                  // destructive git ops
+  /\b(writeFile|writeFileSync|unlinkSync|rmSync|appendFile|renameSync|copyFileSync)\b/,
+  /\bopen\s*\([^)]*['"][wax+]+['"]/,                                // python open(..., 'w'/'a')
+  /\b(os\.remove|os\.unlink|shutil\.rmtree|pathlib\.Path[^\n]*\.write_)/,
+  // Windows PowerShell / CMD mutators
+  /\b(set-content|add-content|out-file|clear-content|remove-item|move-item|copy-item|new-item|rename-item)\b/i,
+  /(^|[;&|]\s*)(del|erase|rd|rmdir|xcopy|robocopy|icacls|attrib|takeown|ri|mi|cpi|ni|sc|ac)\b/i,
+  /\[(?:System\.)?IO\.File\]::(?:Write|Append|Delete|Move|Copy|Replace)/i,
+  // System paths, parent traversal, or sensitive dotfiles
+  /(^|\s)(\/etc\/|\/root\/|\/usr\/|[a-z]:[\\/]+(windows|program files)[\\/]|\.\.[\\/])/i,
+  /(^|[\s/'"\\])\.env(\b|\.)/i,
 ];
 
 function detectShellEscape(commandStr) {
@@ -187,7 +258,6 @@ function isLockOwnedByCaller(lock, { projectId, contractorId, sessionId }) {
   if (lock.projectId !== projectId) return false;
   if (contractorId && lock.contractorId && lock.contractorId !== contractorId) return false;
   if (sessionId && lock.sessionId && lock.sessionId !== sessionId) return false;
-  // If one side is a contractor and the other is a different actor on same project without matching session
   if ((lock.contractorId || contractorId) && lock.contractorId !== contractorId) return false;
   return true;
 }
@@ -209,12 +279,19 @@ async function main() {
       const nowMs = Date.now();
       const now = new Date(nowMs).toISOString();
       const ts = now.slice(11, 19);
-      const toolName = payload.tool_name || payload.toolName || "";
-      const sessionId = payload.session_id || payload.sessionId || "";
-      const fallbackWorkspaceRoot = payload.cwd || payload.workspace_root || payload.workspaceRoot || process.env.WORKSPACE_ROOT || process.cwd();
+      const effectiveEvent = eventName !== "Unknown" ? eventName : (payload.hookEventName || "Unknown");
+      const toolName = extractToolName(payload);
+      const sessionId = extractSessionId(payload);
+      const fallbackWorkspaceRoot =
+        payload.cwd ||
+        (Array.isArray(payload.workspacePaths) && payload.workspacePaths[0]) ||
+        payload.workspace_root ||
+        payload.workspaceRoot ||
+        process.env.WORKSPACE_ROOT ||
+        process.cwd();
       const hasError = Boolean(payload.error || payload.isError);
       const targetFile = extractTargetFile(payload);
-      const isWriteTool = /edit|write|patch|delete/i.test(toolName);
+      const isWriteTool = /edit|write|patch|delete|replace_file/i.test(toolName);
       const isShellTool = /run_command|execute_bash|shell|terminal/i.test(toolName);
 
       const ttlMs = Number(registry.fileLockTtlSeconds || 60) * 1000 || DEFAULT_LOCK_TTL_MS;
@@ -222,7 +299,7 @@ async function main() {
       pruneExpiredLocks(registry.fileLocks, ttlMs, nowMs);
 
       // Release all locks owned by this session on Stop
-      if (eventName === "Stop" && sessionId) {
+      if (effectiveEvent === "Stop" && sessionId) {
         for (const [k, lock] of Object.entries(registry.fileLocks)) {
           if (lock.sessionId === sessionId) delete registry.fileLocks[k];
         }
@@ -237,16 +314,16 @@ async function main() {
       const contractorId = bound?.contractorId || null;
       const threshold = Number(registry.circuitBreakerThreshold || 3);
 
-      const projPath = projectId ? path.join(dataDir, "projects", `${projectId}.json`) : null;
+      const projPath = isSafeId(projectId) ? path.join(dataDir, "projects", `${projectId}.json`) : null;
       const proj = projPath && fs.existsSync(projPath) ? JSON.parse(fs.readFileSync(projPath, "utf8")) : null;
       const workspaceRoot = (proj && proj.workspacePath) ? proj.workspacePath : fallbackWorkspaceRoot;
       const normTarget = targetFile ? canonicalizeRelPath(targetFile, workspaceRoot) : null;
 
       // 1. Contractor Work Order Enforcement (Termination Guard + Budget Cap + Hardened Path Fence + Shell Escape Guard)
-      if (eventName === "PreToolUse" && contractorId && proj) {
+      if (effectiveEvent === "PreToolUse" && contractorId && proj) {
         const c = (proj.contractors || []).find((x) => x.id === contractorId);
         if (c) {
-          // 1a. Termination Guard: dismissed contractors must NEVER bypass guards
+          // 1a. Termination Guard: dismissed/rolled_back contractors must NEVER bypass guards
           if (c.status === "dismissed" || c.status === "rolled_back") {
             return {
               decision: "deny",
@@ -305,8 +382,9 @@ async function main() {
       }
 
       // 2. Cross-Project & Same-Floor Cross-Contractor/Session File Conflict Lock (Canonicalized key + TTL)
-      const lockKey = normTarget || (targetFile ? toPosix(targetFile) : null);
-      if (eventName === "PreToolUse" && isWriteTool && lockKey && projectId && registry.enableFileConflictLock !== false) {
+      const rawLockKey = normTarget || (targetFile ? toPosix(targetFile) : null);
+      const lockKey = rawLockKey && isWindowsDrive(toPosix(workspaceRoot)) ? rawLockKey.toLowerCase() : rawLockKey;
+      if (effectiveEvent === "PreToolUse" && isWriteTool && lockKey && projectId && registry.enableFileConflictLock !== false) {
         const existingLock = registry.fileLocks[lockKey];
         if (existingLock && !isLockOwnedByCaller(existingLock, { projectId, contractorId, sessionId })) {
           const holder = existingLock.contractorId
@@ -319,7 +397,7 @@ async function main() {
         }
         registry.fileLocks[lockKey] = { projectId, departmentId: deptId, contractorId, sessionId, lockedAt: now };
       } else if (
-        eventName === "PostToolUse" &&
+        effectiveEvent === "PostToolUse" &&
         lockKey &&
         registry.fileLocks[lockKey] &&
         isLockOwnedByCaller(registry.fileLocks[lockKey], { projectId, contractorId, sessionId })
@@ -331,9 +409,9 @@ async function main() {
       if (proj) {
         const dept = (proj.departments || []).find((d) => d.id === deptId);
         if (dept) {
-          dept.toolCalls = (dept.toolCalls || 0) + (eventName === "PreToolUse" ? 1 : 0);
+          dept.toolCalls = (dept.toolCalls || 0) + (effectiveEvent === "PreToolUse" ? 1 : 0);
           dept.logs = dept.logs || [];
-          if (eventName === "PostToolUse" && toolName) {
+          if (effectiveEvent === "PostToolUse" && toolName) {
             if (hasError) {
               dept.consecutiveErrors = (dept.consecutiveErrors || 0) + 1;
               dept.logs.unshift(`[${ts}] ✖ ${toolName} 失败 (${dept.consecutiveErrors}/${threshold})`);
@@ -354,13 +432,17 @@ async function main() {
       }
 
       registry.telemetry = registry.telemetry || [];
-      registry.telemetry.unshift({ time: now, event: eventName, projectId, department: deptId, contractorId, tool: toolName || null, error: hasError });
+      registry.telemetry.unshift({ time: now, event: effectiveEvent, projectId, department: deptId, contractorId, tool: toolName || null, error: hasError });
       registry.telemetry = registry.telemetry.slice(0, 80);
       registry.updatedAt = now;
       atomicWriteJson(registryPath, registry);
       return {};
     });
 
+    if (decisionOutput && decisionOutput.__lockTimeout) {
+      process.stdout.write("{}\n");
+      return;
+    }
     process.stdout.write(JSON.stringify(decisionOutput || {}) + "\n");
   } catch {
     // Fail open

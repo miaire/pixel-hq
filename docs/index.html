@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Pixel HQ v2.5.0 — 低调精品独栋 · 会议室日报 & 项目工作台</title>
+<title>Pixel HQ v2.6.0 — 低调精品独栋 · 会议室日报 & 项目工作台</title>
 <style>
   :root {
     --bg: #0b1020; --panel: #131b2e; --card: #1a2540; --border: #2c3b5e;
@@ -69,12 +69,18 @@
   .tag-gray { background: #334155; color: #cbd5e1; }
   .dr-card { background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
   .dr-qa { background: #1e1b4b; border-left: 3px solid #c084fc; padding: 6px 10px; margin-top: 8px; font-size: 11px; color: #e9d5ff; border-radius: 0 6px 6px 0; }
+  .px-dialog { width: 100%; max-width: 440px; background: var(--panel); border: 2px solid var(--gold); border-radius: 10px; padding: 14px 16px; box-shadow: 0 18px 50px rgba(0,0,0,0.75); }
+  .px-dialog h4 { margin: 0 0 10px; font-size: 13px; color: var(--gold); }
+  .px-dialog p { margin: 0 0 12px; font-size: 12px; color: var(--text); line-height: 1.5; white-space: pre-wrap; }
+  .px-dialog input { width: 100%; padding: 7px 9px; margin-bottom: 12px; font-size: 12px; }
+  .px-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  .px-toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #0f172a; border: 1.5px solid var(--gold); color: #fef08a; padding: 8px 14px; border-radius: 8px; font-size: 12px; font-weight: 700; z-index: 90; display: none; box-shadow: 0 10px 30px rgba(0,0,0,0.6); max-width: 86vw; }
 </style>
 </head>
 <body>
 <header>
   <div class="brand">
-    <span>🏛️ Pixel HQ v2.5</span>
+    <span>🏛️ Pixel HQ v2.6</span>
     <span class="badge" id="bridgeBadge" title="在 Antigravity 内自动直连 MCP 后端">⚪ 本地演示/双轨就绪</span>
     <button id="btnTrack" class="gold-btn" title="切换默认流程轨">🚀 热修快车道</button>
   </div>
@@ -194,6 +200,20 @@
   </div>
 </div>
 
+<!-- Sandbox-safe In-DOM Dialog Modal & Toast (replaces window.prompt/confirm/alert) -->
+<div class="modal-backdrop" id="pxDialogModal" style="z-index:80;">
+  <div class="px-dialog">
+    <h4 id="pxDialogTitle">提示</h4>
+    <p id="pxDialogMsg"></p>
+    <input id="pxDialogInput" style="display:none;" />
+    <div class="px-dialog-actions">
+      <button id="pxDialogCancel" style="display:none;">取消</button>
+      <button id="pxDialogOk" class="primary">确定</button>
+    </div>
+  </div>
+</div>
+<div class="px-toast" id="pxToast"></div>
+
 <script>
 (() => {
   const STATUS_COLOR = {
@@ -232,7 +252,7 @@
 
   // Rich initial state demonstrating Boutique 4-Floor HQ (Active on 2F + Maintained Racks on 1F!)
   let state = {
-    version: "2.0.0",
+    version: "2.6.0",
     neon: { name: "包工头一号 · 氖喵", title: "3F 氖喵办公室 · 统筹发包", status: "coding", rig: "rtx5090", currentTask: "统筹 2F 开发与外包验收 🫡", logs: ["[09:00] 🫡 氖喵到岗，已配好全员 5090 与咖啡吧台"] },
     docControl: {
       name: "文控专员",
@@ -427,12 +447,67 @@
   let active2FProjectId = "proj-ai-hub";
   let selectedEntity = { kind: "neon" };
   let contractorPage = 0;
+  let deptPage = 0;
+  let b1Page = 0;
+  let maintPage = 0;
+  let hofPage = 0;
   let dayMode = "auto";
   let broadcastBanner = { text: "", timer: 0 };
   let goldCoins = [];
   let floatTexts = [];
   let hitRegions = [];
   let tick = 0;
+
+  // Sandbox-safe In-DOM Modal Helpers (never uses window.prompt/confirm/alert)
+  let toastTimer = null;
+  function showToast(msg) {
+    const el = document.getElementById("pxToast");
+    if (!el) return;
+    el.textContent = msg;
+    el.style.display = "block";
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.style.display = "none"; }, 3200);
+  }
+  function openPxDialog({ title = "提示", message = "", mode = "alert", defaultValue = "" }) {
+    return new Promise((resolve) => {
+      const modal = document.getElementById("pxDialogModal");
+      const titleEl = document.getElementById("pxDialogTitle");
+      const msgEl = document.getElementById("pxDialogMsg");
+      const inputEl = document.getElementById("pxDialogInput");
+      const okBtn = document.getElementById("pxDialogOk");
+      const cancelBtn = document.getElementById("pxDialogCancel");
+      titleEl.textContent = title;
+      msgEl.textContent = message;
+      inputEl.style.display = mode === "prompt" ? "block" : "none";
+      inputEl.value = defaultValue || "";
+      cancelBtn.style.display = mode === "alert" ? "none" : "inline-block";
+      modal.classList.add("open");
+      if (mode === "prompt") setTimeout(() => { inputEl.focus(); inputEl.select(); }, 20);
+      else setTimeout(() => okBtn.focus(), 20);
+
+      const cleanup = (val) => {
+        modal.classList.remove("open");
+        okBtn.onclick = null;
+        cancelBtn.onclick = null;
+        modal.onclick = null;
+        inputEl.onkeydown = null;
+        resolve(val);
+      };
+      okBtn.onclick = () => cleanup(mode === "prompt" ? inputEl.value : true);
+      cancelBtn.onclick = () => cleanup(mode === "prompt" ? null : false);
+      modal.onclick = (e) => { if (e.target === modal) cleanup(mode === "prompt" ? null : false); };
+      inputEl.onkeydown = (e) => {
+        if (e.key === "Enter") cleanup(inputEl.value);
+        else if (e.key === "Escape") cleanup(null);
+      };
+    });
+  }
+  function showPromptDialog(message, defaultValue = "", title = "输入信息") {
+    return openPxDialog({ title, message, mode: "prompt", defaultValue });
+  }
+  function showConfirmDialog(message, title = "操作确认") {
+    return openPxDialog({ title, message, mode: "confirm" });
+  }
 
   // Workbench Modal state
   let wbProjectId = null;
@@ -524,7 +599,9 @@
       document.getElementById("wbAddReqBtn").onclick = () => {
         const v = document.getElementById("wbNewReqInput").value.trim();
         if (!v) return;
+        p.requirements = p.requirements || [];
         p.requirements.unshift({ id: `REQ-${String(p.requirements.length + 1).padStart(3, "0")}`, title: v, priority: "P0", status: "backlog", owner: "待发包", version: p.version || "next", createdAt: new Date().toISOString().slice(0, 10) });
+        callHostTool("add_requirement", { projectId: p.id, title: v, priority: "P0", status: "backlog", owner: "待发包", version: p.version || "v1.0" });
         renderWorkbench();
       };
     } else if (wbTab === "bugs") {
@@ -560,8 +637,16 @@
           </div>
         </div>`).join("");
       body.innerHTML = cards || "<p>暂无日报</p>";
-      body.querySelectorAll("[data-dr-read]").forEach((btn) => btn.onclick = () => { const dr = p.dailyReports.find((x) => x.id === btn.dataset.drRead); if (dr) dr.bossStatus = "read"; renderWorkbench(); renderInbox(); });
-      body.querySelectorAll("[data-dr-urg]").forEach((btn) => btn.onclick = () => { const dr = p.dailyReports.find((x) => x.id === btn.dataset.drUrg); if (dr) dr.bossStatus = "urgent"; p.health = "red"; renderWorkbench(); renderInbox(); });
+      body.querySelectorAll("[data-dr-read]").forEach((btn) => btn.onclick = () => {
+        const dr = p.dailyReports.find((x) => x.id === btn.dataset.drRead);
+        if (dr) { dr.bossStatus = "read"; callHostTool("review_daily_report", { projectId: p.id, reportId: dr.id, bossStatus: "read" }); }
+        renderWorkbench(); renderInbox();
+      });
+      body.querySelectorAll("[data-dr-urg]").forEach((btn) => btn.onclick = () => {
+        const dr = p.dailyReports.find((x) => x.id === btn.dataset.drUrg);
+        if (dr) { dr.bossStatus = "urgent"; callHostTool("review_daily_report", { projectId: p.id, reportId: dr.id, bossStatus: "urgent" }); }
+        p.health = "red"; renderWorkbench(); renderInbox();
+      });
     } else if (wbTab === "accept") {
       const list = p.acceptanceChecklist || [];
       const cards = list.map((acc) => `
@@ -578,11 +663,21 @@
       body.innerHTML = `<div style="margin-bottom:10px;color:#94a3b8;font-size:11px;">📌 流程闸门：研发提测 → 🧪 独立测试部 4 步专测 OK → 🔍 碳喵 & 🦺 氖喵联合复核 OK → 写入本清单供老大终审验收</div>${cards || "<p style='color:#94a3b8'>暂无待验收项，请先到左侧「🧪 独立测试部」完成测试并由双喵复核写入。</p>"}`;
       body.querySelectorAll("[data-acc-ok]").forEach((btn) => btn.onclick = () => {
         const a = list.find((x) => x.id === btn.dataset.accOk);
-        if (a) { a.status = "accepted"; const r = (p.requirements || []).find((x) => x.id === a.reqId); if (r) r.status = "done"; triggerGoldCoinRain(); renderWorkbench(); renderInbox(); }
+        if (a) {
+          a.status = "accepted";
+          const r = (p.requirements || []).find((x) => x.id === a.reqId);
+          if (r) r.status = "done";
+          callHostTool("sign_off_acceptance_item", { projectId: p.id, acceptanceId: a.id, verdict: "accepted" });
+          triggerGoldCoinRain(); renderWorkbench(); renderInbox();
+        }
       });
       body.querySelectorAll("[data-acc-no]").forEach((btn) => btn.onclick = () => {
         const a = list.find((x) => x.id === btn.dataset.accNo);
-        if (a) { a.status = "rework"; renderWorkbench(); renderInbox(); }
+        if (a) {
+          a.status = "rework";
+          callHostTool("sign_off_acceptance_item", { projectId: p.id, acceptanceId: a.id, verdict: "rework" });
+          renderWorkbench(); renderInbox();
+        }
       });
     } else if (wbTab === "docs") {
       const docs = p.docs || [];
@@ -599,8 +694,10 @@
         const cat = document.getElementById("wbNewDocCat").value;
         if (!v) return;
         p.docs = p.docs || [];
-        p.docs.unshift({ id: `DOC-${String(p.docs.length + 1).padStart(3, "0")}`, title: v, category: cat, version: p.version || "v1.0", path: `docs/${cat.toLowerCase()}-${p.docs.length + 1}.md`, summary: "由 2F 文控专员统一整理归档", author: "文控专员", updatedAt: new Date().toISOString().slice(0, 10) });
+        const docPath = `docs/${cat.toLowerCase()}-${p.docs.length + 1}.md`;
+        p.docs.unshift({ id: `DOC-${String(p.docs.length + 1).padStart(3, "0")}`, title: v, category: cat, version: p.version || "v1.0", path: docPath, summary: "由 2F 文控专员统一整理归档", author: "文控专员", updatedAt: new Date().toISOString().slice(0, 10) });
         state.docControl.logs.unshift(`[${new Date().toTimeString().slice(0, 8)}] 🗂️ 新归档 ${p.title}《${v}》`);
+        callHostTool("publish_project_doc", { projectId: p.id, title: v, category: cat, version: p.version || "v1.0", path: docPath, summary: "由 2F 文控专员统一整理归档" });
         renderWorkbench();
       };
     }
@@ -663,14 +760,24 @@
         const bOpen = document.createElement("button"); bOpen.className = "primary"; bOpen.textContent = "🖥️ 看验收单";
         bOpen.onclick = () => openWorkbench(it.p.id, "accept");
         const bYes = document.createElement("button"); bYes.className = "success"; bYes.textContent = "🎉 验收通过";
-        bYes.onclick = () => { it.acc.status = "accepted"; const r = (it.p.requirements || []).find((x) => x.id === it.acc.reqId); if (r) r.status = "done"; triggerGoldCoinRain(); renderInbox(); };
+        bYes.onclick = () => {
+          it.acc.status = "accepted";
+          const r = (it.p.requirements || []).find((x) => x.id === it.acc.reqId);
+          if (r) r.status = "done";
+          callHostTool("sign_off_acceptance_item", { projectId: it.p.id, acceptanceId: it.acc.id, verdict: "accepted" });
+          triggerGoldCoinRain(); renderInbox();
+        };
         row.append(bOpen, bYes);
       } else {
         div.innerHTML = `<div class="i-title">📋 未读日报 · ${esc(it.p.title)}</div><div>${esc(it.dr.completed[0] || "今日进度更新")}</div>`;
         const bOpen = document.createElement("button"); bOpen.className = "primary"; bOpen.textContent = "🖥️ 看日报";
         bOpen.onclick = () => openWorkbench(it.p.id, "reports");
         const bOk = document.createElement("button"); bOk.className = "success"; bOk.textContent = "✅ 已阅";
-        bOk.onclick = () => { it.dr.bossStatus = "read"; renderInbox(); };
+        bOk.onclick = () => {
+          it.dr.bossStatus = "read";
+          callHostTool("review_daily_report", { projectId: it.p.id, reportId: it.dr.id, bossStatus: "read" });
+          renderInbox();
+        };
         row.append(bOpen, bOk);
       }
       div.appendChild(row); list.appendChild(div);
@@ -688,14 +795,16 @@
       const bDocs = document.createElement("button"); bDocs.className = "primary"; bDocs.textContent = "🗂️ 打开当前项目文控档案";
       bDocs.onclick = () => { if (p) openWorkbench(p.id, "docs"); };
       const bNew = document.createElement("button"); bNew.className = "gold-btn"; bNew.textContent = "✍️ 整理归档新文档";
-      bNew.onclick = () => {
-        if (!p) return;
-        const title = prompt("输入要文控专员整理的文档标题：", `${p.title} 发布说明 ${p.version}`);
+      bNew.onclick = async () => {
+        if (!p) { showToast("当前没有可归档文档的项目，请先立项"); return; }
+        const title = await showPromptDialog("输入要文控专员整理的文档标题：", `${p.title} 发布说明 ${p.version || "v1.0"}`, "🗂️ 归档新文档");
         if (title && title.trim()) {
           p.docs = p.docs || [];
-          p.docs.unshift({ id: `DOC-${String(p.docs.length + 1).padStart(3, "0")}`, title: title.trim(), category: "Changelog", version: p.version || "v1.0", path: `docs/release-${p.docs.length + 1}.md`, summary: "由 2F 文控专员编写归档", author: "文控专员", updatedAt: new Date().toISOString().slice(0, 10) });
+          const docPath = `docs/release-${p.docs.length + 1}.md`;
+          p.docs.unshift({ id: `DOC-${String(p.docs.length + 1).padStart(3, "0")}`, title: title.trim(), category: "Changelog", version: p.version || "v1.0", path: docPath, summary: "由 2F 文控专员编写归档", author: "文控专员", updatedAt: new Date().toISOString().slice(0, 10) });
           state.docControl.currentTask = `已归档《${title.trim().slice(0, 10)}》`;
           state.docControl.logs.unshift(`[${new Date().toTimeString().slice(0, 8)}] 🗂️ 归档：${title.trim()}`);
+          callHostTool("publish_project_doc", { projectId: p.id, title: title.trim(), category: "Changelog", version: p.version || "v1.0", path: docPath, summary: "由 2F 文控专员编写归档" });
           spawnFloatText(480, 420, "🗂️ 文档已规范归档！", "#2dd4bf");
           renderInspector();
         }
@@ -711,13 +820,15 @@
       document.getElementById("inspMeta").textContent = `${state.director.title} · 电脑: ${state.director.rig === "mac" ? "🍎 Mac" : "🔥 RTX 5090"}`;
       document.getElementById("inspTask").innerHTML = `<b>大局研判：</b>${esc(state.director.brief)}<br><br><b>老板视角核心关注：</b><br>${state.director.bossFocus.map((x) => esc(x)).join("<br>")}`;
       const bBrief = document.createElement("button"); bBrief.className = "gold-btn"; bBrief.textContent = "🧭 发布大局战略批示";
-      bBrief.onclick = () => {
-        const msg = prompt("🧭 战略总监高屋建瓴批示（只说方向，不管细节）：", "集中兵力先拿 AI 客服中台闭环，3D 仙侠严控预算，确保每分钱花在刀刃上！");
+      bBrief.onclick = async () => {
+        const msg = await showPromptDialog("战略总监高屋建瓴批示（只说方向，不管细节）：", "集中兵力先拿核心项目闭环，严控算力预算，确保每分钱花在刀刃上！", "🧭 战略批示");
         if (msg && msg.trim()) {
-          state.director.brief = msg.trim();
-          state.director.currentTask = msg.trim().slice(0, 14);
-          state.director.logs.unshift(`[${new Date().toTimeString().slice(0, 8)}] 🧭 战略批示：${msg.trim()}`);
-          broadcastBanner = { text: `🧭 战略总监批示：${msg.trim()}`, timer: 360 };
+          const directive = msg.trim();
+          state.director.brief = directive;
+          state.director.currentTask = directive.slice(0, 14);
+          state.director.logs.unshift(`[${new Date().toTimeString().slice(0, 8)}] 🧭 战略批示：${directive}`);
+          callHostTool("submit_executive_review", { headline: directive.slice(0, 24), bossFocusMetrics: state.director.bossFocus || [], directive, portfolioCalls: [] });
+          broadcastBanner = { text: `🧭 战略总监批示：${directive}`, timer: 360 };
           spawnFloatText(400, 180, "🧭 全司校准大方向！", "#facc15");
           renderInspector();
         }
@@ -781,8 +892,8 @@
         document.getElementById("inspMeta").textContent = `电脑: ${d.rig === "mac" ? "🍎 Mac" : "🔥 RTX 5090"} · 正式编制主管`;
         document.getElementById("inspTask").textContent = d.currentTask;
         const bAssign = document.createElement("button"); bAssign.className = "gold-btn"; bAssign.textContent = "📋 老大直派任务";
-        bAssign.onclick = () => {
-          const task = prompt(`👑 直接向 [${d.roleZh}] 安排任务（${p.title}）：`, `优先处理 ${d.roleZh} 核心需求并汇报`);
+        bAssign.onclick = async () => {
+          const task = await showPromptDialog(`直接向 [${d.roleZh}] 安排任务（${p.title}）：`, `优先处理 ${d.roleZh} 核心需求并汇报`, "👑 老大直派任务");
           if (task && task.trim()) {
             const t = task.trim();
             d.status = "coding";
@@ -801,9 +912,9 @@
         const bRig = document.createElement("button"); bRig.textContent = d.rig === "mac" ? "🔥 换 5090" : "🍎 换 Mac";
         bRig.onclick = () => { d.rig = d.rig === "mac" ? "rtx5090" : "mac"; renderInspector(); };
         const bFire = document.createElement("button"); bFire.className = "danger"; bFire.textContent = "🚪 解雇主管";
-        bFire.onclick = () => {
-          if (p.departments.length <= 1) { alert("至少要保留 1 位主管坐镇项目哦！"); return; }
-          if (confirm(`确定解雇 [${d.roleZh}] 吗？`)) {
+        bFire.onclick = async () => {
+          if (p.departments.length <= 1) { showToast("至少要保留 1 位主管坐镇项目哦！"); return; }
+          if (await showConfirmDialog(`确定解雇 [${d.roleZh}] 吗？`, "🚪 解雇主管确认")) {
             p.departments = p.departments.filter((x) => x.id !== d.id);
             callHostTool("manage_department_roster", { projectId: p.id, action: "dismiss", departmentId: d.id });
             spawnFloatText(400, 180, `🚪 已解雇 [${d.roleZh}]`, "#ef4444");
@@ -839,9 +950,10 @@
     renderInspector();
   }
 
-  // === Live MCP Apps Bidirectional Bridge (Antigravity Host <-> Standalone Fallback) ===
+  // === Live MCP Apps Bidirectional Bridge (SEP-1865 Handshake + Standalone Fallback) ===
   let hostConnected = false;
   let mcpReqId = 1;
+  let inFlightWrites = 0;
   let pendingMcp = new Map();
 
   function postMcp(msg) {
@@ -852,40 +964,77 @@
     } catch {}
   }
 
+  function applyHostContext(ctx) {
+    if (!ctx || typeof ctx !== "object") return;
+    if (ctx.styles && ctx.styles.variables && typeof ctx.styles.variables === "object") {
+      const root = document.documentElement;
+      for (const [k, v] of Object.entries(ctx.styles.variables)) {
+        if (k.startsWith("--") && typeof v === "string") root.style.setProperty(k, v);
+      }
+    }
+  }
+
   function callHostTool(name, args = {}) {
     if (!hostConnected) return Promise.resolve(null);
+    const isWrite = name !== "get_hq_state" && name !== "open_pixel_office";
+    if (isWrite) inFlightWrites++;
     return new Promise((resolve) => {
       const id = `mcp-${mcpReqId++}`;
-      const timer = setTimeout(() => { pendingMcp.delete(id); resolve(null); }, 2500);
-      pendingMcp.set(id, (res) => { clearTimeout(timer); resolve(res); });
+      const done = (res) => {
+        if (isWrite) inFlightWrites = Math.max(0, inFlightWrites - 1);
+        resolve(res);
+      };
+      const timer = setTimeout(() => { pendingMcp.delete(id); done(null); }, 4000);
+      pendingMcp.set(id, (res) => { clearTimeout(timer); done(res); });
       postMcp({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } });
     });
   }
 
   function mergeHostSnapshot(snap) {
     if (!snap || typeof snap !== "object") return;
-    if (Array.isArray(snap.projects) && snap.projects.length > 0) {
-      // Preserve rich client defaults (gantt/docs/qaQueue/dailyReports) when host ledger omits optional UI fields
+    if (Array.isArray(snap.projects)) {
+      // Always reflect real host projects (including empty [] on a fresh workspace) so demo items never masquerade as real data
       state.projects = snap.projects.map((sp) => {
         const existing = state.projects.find((ep) => ep.id === sp.id) || {};
         return {
           ...existing,
           ...sp,
-          gantt: sp.gantt || existing.gantt || [],
-          requirements: sp.requirements || existing.requirements || [],
-          bugs: sp.bugs || existing.bugs || [],
-          decisions: sp.decisions || existing.decisions || [],
-          dailyReports: sp.dailyReports || existing.dailyReports || [],
-          qaQueue: sp.qaQueue || existing.qaQueue || [],
-          acceptanceChecklist: sp.acceptanceChecklist || existing.acceptanceChecklist || [],
-          docs: sp.docs || existing.docs || [],
-          contractors: sp.contractors || existing.contractors || [],
+          gantt: Array.isArray(sp.gantt) ? sp.gantt : (existing.gantt || []),
+          requirements: Array.isArray(sp.requirements) ? sp.requirements : (existing.requirements || []),
+          bugs: Array.isArray(sp.bugs) ? sp.bugs : (existing.bugs || []),
+          decisions: Array.isArray(sp.decisions) ? sp.decisions : (existing.decisions || []),
+          dailyReports: Array.isArray(sp.dailyReports) ? sp.dailyReports : (existing.dailyReports || []),
+          qaQueue: Array.isArray(sp.qaQueue) ? sp.qaQueue : (existing.qaQueue || []),
+          acceptanceChecklist: Array.isArray(sp.acceptanceChecklist) ? sp.acceptanceChecklist : (existing.acceptanceChecklist || []),
+          docs: Array.isArray(sp.docs) ? sp.docs : (existing.docs || []),
+          contractors: Array.isArray(sp.contractors) ? sp.contractors : (existing.contractors || []),
           departments: (sp.departments || existing.departments || []).map((d) => ({ rig: "rtx5090", ...d })),
         };
       });
+      const actives = activeProjects();
+      if (!actives.some((p) => p.id === active2FProjectId)) {
+        active2FProjectId = actives[0]?.id || state.projects[0]?.id || null;
+      }
     }
     if (snap.stats) state.stats = { ...state.stats, ...snap.stats };
-    if (snap.hajimiVp) state.neon = { ...state.neon, status: snap.hajimiVp.status || state.neon.status, currentTask: snap.hajimiVp.currentTask || state.neon.currentTask };
+    if (snap.hajimiVp) state.neon = { ...state.neon, ...snap.hajimiVp };
+    if (snap.carbonQa) state.carbon = { ...state.carbon, ...snap.carbonQa };
+    if (snap.director) state.director = { ...state.director, ...snap.director };
+    if (snap.docControl) state.docControl = { ...state.docControl, ...snap.docControl };
+    if (snap.activeMeeting === null) {
+      state.activeMeeting = null;
+    } else if (snap.activeMeeting && Array.isArray(snap.activeMeeting.attendees)) {
+      const targetProj = state.projects.find((p) => p.id === snap.activeMeeting.projectId) || activeProjects()[0] || null;
+      const roster = getMeetingRoster(targetProj);
+      state.activeMeeting = {
+        ...snap.activeMeeting,
+        attendees: snap.activeMeeting.attendees.map((a) => {
+          if (typeof a === "object" && a) return a;
+          const m = roster.find((x) => x.id === a);
+          return m ? { id: m.id, label: m.label, shortLabel: m.shortLabel, paletteKey: m.paletteKey, bubble: "讨论方案中…" } : { id: String(a), label: String(a), shortLabel: String(a).slice(0, 4), paletteKey: "product", bubble: "讨论方案中…" };
+        }),
+      };
+    }
     hostConnected = true;
     const badge = document.getElementById("bridgeBadge");
     if (badge) { badge.textContent = "🟢 已连宿主 MCP"; badge.style.color = "#4ade80"; }
@@ -895,6 +1044,25 @@
   window.addEventListener("message", (event) => {
     const data = event.data;
     if (!data || typeof data !== "object") return;
+    // Respond to host ping requests
+    if (data.method === "ping" && data.id !== undefined && data.id !== null) {
+      postMcp({ jsonrpc: "2.0", id: data.id, result: {} });
+      return;
+    }
+    if (data.method === "ui/notifications/host-context-changed" && data.params) {
+      applyHostContext(data.params);
+      return;
+    }
+    // Complete SEP-1865 ui/initialize handshake before calling server tools
+    if (data.id === "init-1" && data.result) {
+      hostConnected = true;
+      applyHostContext(data.result.hostContext);
+      postMcp({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} });
+      const badge = document.getElementById("bridgeBadge");
+      if (badge) { badge.textContent = "🟢 已连宿主 MCP"; badge.style.color = "#4ade80"; }
+      callHostTool("get_hq_state", {});
+      return;
+    }
     if (data.id && pendingMcp.has(data.id)) {
       const fn = pendingMcp.get(data.id);
       pendingMcp.delete(data.id);
@@ -909,12 +1077,22 @@
     }
   });
 
-  // Handshake + gentle polling when embedded inside Antigravity aux_pane
+  // Handshake + gentle polling when embedded inside Antigravity aux_pane / global view
   function initMcpBridge() {
     if (window.parent && window.parent !== window) {
-      postMcp({ jsonrpc: "2.0", id: "init-1", method: "ui/initialize", params: { capabilities: {} } });
-      callHostTool("get_hq_state", {});
-      setInterval(() => { if (hostConnected) callHostTool("get_hq_state", {}); }, 5000);
+      postMcp({
+        jsonrpc: "2.0",
+        id: "init-1",
+        method: "ui/initialize",
+        params: {
+          protocolVersion: "2026-01-26",
+          appInfo: { name: "pixel-hq", version: "2.6.0" },
+          appCapabilities: {},
+        },
+      });
+      setInterval(() => {
+        if (hostConnected && inFlightWrites === 0) callHostTool("get_hq_state", {});
+      }, 5000);
     }
   }
 
@@ -1128,7 +1306,7 @@
 
       // Show per-project Daily Report cards around/below table
       state.projects.slice(0, 4).forEach((p, idx) => {
-        const cx = 32 + (idx % 2) * 268, cy = idx < 2 ? 276 : 412;
+        const cx = 32 + (idx % 2) * 268;
         if (state.meetingActive && !customMtg) {
           // Animated reporting manager standing by the table!
           const speaking = Math.floor(tick / 90) % state.projects.length === idx;
@@ -1158,10 +1336,11 @@
       ctx.fillStyle = "#facc15"; ctx.font = "bold 12px monospace"; ctx.textAlign = "left";
       ctx.fillText("💻 2F 主力研发作战层：", 20, 24);
 
-      // Project Switcher Pills (dynamically fitted before x=626 so they NEVER overlap Workbench button!)
+      // Project Switcher Pills (dynamically fitted before pagination/Workbench buttons so they NEVER overlap!)
       const shownActives = actives.slice(0, 4);
       const pillGap = 6;
-      const availW = 452;
+      const hasDeptPager = Boolean(proj && (proj.departments || []).length > 8);
+      const availW = hasDeptPager ? 366 : 452;
       const pillW = shownActives.length > 0 ? Math.min(148, Math.floor((availW - pillGap * (shownActives.length - 1)) / shownActives.length)) : 148;
       shownActives.forEach((ap, idx) => {
         const px = 172 + idx * (pillW + pillGap);
@@ -1173,15 +1352,33 @@
         hitRegions.push({ x: px, y: 8, w: pillW, h: 22, select2F: ap.id });
       });
 
-      if (proj) {
+      if (!proj) {
+        ctx.fillStyle = "#162038"; ctx.fillRect(20, 48, 760, 444);
+        ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 2; ctx.strokeRect(20, 48, 760, 444);
+        ctx.fillStyle = "#fde047"; ctx.font = "bold 14px monospace"; ctx.textAlign = "center";
+        ctx.fillText("🏢 当前 2F 研发层暂无在研项目", 400, 240);
+        ctx.fillStyle = "#94a3b8"; ctx.font = "11px monospace";
+        ctx.fillText("在顶部输入框输入项目名点击「➕ 立项」，或在对话中运行 /boss-order 启动新项目", 400, 270);
+      } else {
         // Open Workbench button on top-right
         ctx.fillStyle = "#854d0e"; ctx.fillRect(634, 8, 146, 22); ctx.strokeStyle = "#facc15"; ctx.strokeRect(634, 8, 146, 22);
         ctx.fillStyle = "#fef9c3"; ctx.font = "bold 10px monospace"; ctx.textAlign = "center";
         ctx.fillText("🖥️ 打开项目工作台", 707, 23);
         hitRegions.push({ x: 634, y: 8, w: 146, h: 22, openWb: proj.id });
 
-        // 8 Managers
-        proj.departments.forEach((d, i) => {
+        // Project Leads (paginated 8 per page so >8 leads NEVER overlap the bottom contractor row!)
+        const dPageSize = 8;
+        const dTotalPages = Math.max(1, Math.ceil((proj.departments || []).length / dPageSize));
+        if (deptPage >= dTotalPages) deptPage = dTotalPages - 1;
+        if (dTotalPages > 1) {
+          ctx.fillStyle = "#1e293b"; ctx.fillRect(546, 8, 38, 22); ctx.strokeStyle = "#38bdf8"; ctx.strokeRect(546, 8, 38, 22);
+          ctx.fillStyle = "#e2e8f0"; ctx.font = "9px monospace"; ctx.textAlign = "center"; ctx.fillText("◀", 565, 22);
+          hitRegions.push({ x: 546, y: 8, w: 38, h: 22, dPageDelta: -1 });
+          ctx.fillStyle = "#1e293b"; ctx.fillRect(588, 8, 40, 22); ctx.strokeStyle = "#38bdf8"; ctx.strokeRect(588, 8, 40, 22);
+          ctx.fillStyle = "#e2e8f0"; ctx.fillText(`${deptPage + 1}/${dTotalPages}▶`, 608, 22);
+          hitRegions.push({ x: 588, y: 8, w: 40, h: 22, dPageDelta: 1 });
+        }
+        (proj.departments || []).slice(deptPage * dPageSize, deptPage * dPageSize + dPageSize).forEach((d, i) => {
           const rx = 20 + (i % 4) * 194, ry = 38 + Math.floor(i / 4) * 148;
           const cnt = getManagerCounts(d.id);
           ctx.fillStyle = "#162038"; ctx.fillRect(rx, ry, 182, 138);
@@ -1338,7 +1535,23 @@
       ctx.fillText("🖥️ 1F 运维机房（已上线老项目机柜托管阵列 · 不占研发楼层 · 点机柜进工作台或热修）", 20, 26);
 
       const maints = maintProjects();
-      maints.forEach((p, idx) => {
+      const mPageSize = 6;
+      const mTotalPages = Math.max(1, Math.ceil(maints.length / mPageSize));
+      if (maintPage >= mTotalPages) maintPage = mTotalPages - 1;
+      if (mTotalPages > 1) {
+        ctx.fillStyle = "#1e293b"; ctx.fillRect(664, 10, 52, 20); ctx.strokeStyle = "#22c55e"; ctx.strokeRect(664, 10, 52, 20);
+        ctx.fillStyle = "#86efac"; ctx.font = "9px monospace"; ctx.textAlign = "center"; ctx.fillText("◀上页", 690, 23);
+        hitRegions.push({ x: 664, y: 10, w: 52, h: 20, mPageDelta: -1 });
+        ctx.fillStyle = "#1e293b"; ctx.fillRect(722, 10, 58, 20); ctx.strokeStyle = "#22c55e"; ctx.strokeRect(722, 10, 58, 20);
+        ctx.fillStyle = "#86efac"; ctx.fillText(`${maintPage + 1}/${mTotalPages}▶`, 751, 23);
+        hitRegions.push({ x: 722, y: 10, w: 58, h: 20, mPageDelta: 1 });
+      }
+      if (maints.length === 0) {
+        ctx.fillStyle = "#162038"; ctx.fillRect(24, 46, 752, 344); ctx.strokeStyle = "#22c55e"; ctx.strokeRect(24, 46, 752, 344);
+        ctx.fillStyle = "#86efac"; ctx.font = "bold 13px monospace"; ctx.textAlign = "center";
+        ctx.fillText("🖥️ 1F 运维机房暂无托管机柜（验收上线项目可移入此层低成本运维）", 400, 224);
+      }
+      maints.slice(maintPage * mPageSize, maintPage * mPageSize + mPageSize).forEach((p, idx) => {
         const rx = 24 + (idx % 3) * 256, ry = 46 + Math.floor(idx / 3) * 180;
         const hot = p.hotfixing;
         // Server Rack Cabinet
@@ -1372,11 +1585,22 @@
 
     } else if (currentFloor === "B1") {
       ctx.fillStyle = "#c084fc"; ctx.font = "bold 13px monospace"; ctx.textAlign = "left";
-      ctx.fillText("⚙️ B1 共享资源池（8 大经理跨项目挂牌 · 全员 Mac / RTX 5090）", 20, 26);
       const rosterMap = new Map();
       for (const p of state.projects || []) for (const d of p.departments || []) if (!rosterMap.has(d.id)) rosterMap.set(d.id, d);
       const liveRoster = rosterMap.size > 0 ? Array.from(rosterMap.values()) : DEPTS_TEMPLATE;
-      liveRoster.slice(0, 8).forEach((dm, i) => {
+      const bPageSize = 8;
+      const bTotalPages = Math.max(1, Math.ceil(liveRoster.length / bPageSize));
+      if (b1Page >= bTotalPages) b1Page = bTotalPages - 1;
+      ctx.fillText(`⚙️ B1 共享资源池（${liveRoster.length} 位主管跨项目挂牌 · 全员 Mac / RTX 5090）`, 20, 26);
+      if (bTotalPages > 1) {
+        ctx.fillStyle = "#1e293b"; ctx.fillRect(664, 10, 52, 20); ctx.strokeStyle = "#c084fc"; ctx.strokeRect(664, 10, 52, 20);
+        ctx.fillStyle = "#e9d5ff"; ctx.font = "9px monospace"; ctx.textAlign = "center"; ctx.fillText("◀上页", 690, 23);
+        hitRegions.push({ x: 664, y: 10, w: 52, h: 20, b1PageDelta: -1 });
+        ctx.fillStyle = "#1e293b"; ctx.fillRect(722, 10, 58, 20); ctx.strokeStyle = "#c084fc"; ctx.strokeRect(722, 10, 58, 20);
+        ctx.fillStyle = "#e9d5ff"; ctx.fillText(`${b1Page + 1}/${bTotalPages}▶`, 751, 23);
+        hitRegions.push({ x: 722, y: 10, w: 58, h: 20, b1PageDelta: 1 });
+      }
+      liveRoster.slice(b1Page * bPageSize, b1Page * bPageSize + bPageSize).forEach((dm, i) => {
         const rx = 20 + (i % 4) * 194, ry = 44 + Math.floor(i / 4) * 224;
         const cnt = getManagerCounts(dm.id);
         ctx.fillStyle = "#162038"; ctx.fillRect(rx, ry, 182, 210);
@@ -1400,7 +1624,19 @@
 
       ctx.fillStyle = "#162038"; ctx.fillRect(410, 46, 370, 452); ctx.strokeStyle = "#38bdf8"; ctx.strokeRect(410, 46, 370, 452);
       ctx.fillStyle = "#38bdf8"; ctx.font = "bold 12px monospace"; ctx.fillText("🧾 各项目成本与仓库账本（点击进工作台）", 424, 72);
-      state.projects.forEach((p, idx) => {
+      const hPageSize = 5;
+      const hTotalPages = Math.max(1, Math.ceil(state.projects.length / hPageSize));
+      if (hofPage >= hTotalPages) hofPage = hTotalPages - 1;
+      if (hTotalPages > 1) {
+        ctx.fillStyle = "#1e293b"; ctx.fillRect(654, 468, 52, 20); ctx.strokeStyle = "#38bdf8"; ctx.strokeRect(654, 468, 52, 20);
+        ctx.fillStyle = "#93c5fd"; ctx.font = "9px monospace"; ctx.textAlign = "center"; ctx.fillText("◀上页", 680, 481);
+        hitRegions.push({ x: 654, y: 468, w: 52, h: 20, hofPageDelta: -1 });
+        ctx.fillStyle = "#1e293b"; ctx.fillRect(712, 468, 54, 20); ctx.strokeStyle = "#38bdf8"; ctx.strokeRect(712, 468, 54, 20);
+        ctx.fillStyle = "#93c5fd"; ctx.fillText(`${hofPage + 1}/${hTotalPages}▶`, 739, 481);
+        hitRegions.push({ x: 712, y: 468, w: 54, h: 20, hofPageDelta: 1 });
+        ctx.textAlign = "left";
+      }
+      state.projects.slice(hofPage * hPageSize, hofPage * hPageSize + hPageSize).forEach((p, idx) => {
         const ry = 92 + idx * 66;
         let usd = 0, tok = 0;
         for (const c of p.contractors || []) { usd += c.estCostUsd || 0; tok += c.estTokens || 0; }
@@ -1446,10 +1682,11 @@
         if (h.openWb) { openWorkbench(h.openWb, "gantt"); return; }
         if (h.openWbAccept) { openWorkbench(h.openWbAccept, "accept"); return; }
         if (h.qaPass) {
-          const { q } = h.qaPass;
+          const { p, q } = h.qaPass;
           q.stage = "dual_cat_review";
           q.checks = { unit: true, e2e: true, edgeSecurity: true, regression: true };
           q.qaSummary = "独立测试部 4 步专测 100% 通过！已正式汇报氖喵 & 碳喵复核。";
+          callHostTool("submit_qa_report", { projectId: p.id, qaItemId: q.id, verdict: "passed", checks: q.checks, summary: q.qaSummary });
           spawnFloatText(480, 200, `🧪 ${q.id} 测试 OK！已呈报双喵复核`, "#2dd4bf");
           refreshUI(); return;
         }
@@ -1457,19 +1694,25 @@
           const { p, q } = h.dualCatApprove;
           q.stage = "in_boss_checklist";
           p.acceptanceChecklist = p.acceptanceChecklist || [];
+          const neonNote = "氖喵复核 OK：需求闭环、交付物齐全！";
+          const carbonNote = "碳喵复核 OK：4 步测试覆盖达标，零越界零回滚，准予老大终审！";
           p.acceptanceChecklist.unshift({
             id: `ACC-${String(p.acceptanceChecklist.length + 1).padStart(3, "0")}`,
             reqId: q.reqId, title: q.title, qaSummary: q.qaSummary,
-            neonNote: "氖喵复核 OK：需求闭环、交付物齐全！",
-            carbonNote: "碳喵复核 OK：4 步测试覆盖达标，零越界零回滚，准予老大终审！",
+            neonNote, carbonNote,
             status: "pending_boss", addedAt: new Date().toISOString().slice(0, 10)
           });
+          callHostTool("dual_cat_review_to_acceptance", { projectId: p.id, qaItemId: q.id, decision: "approve_to_boss", neonNote, carbonNote });
           spawnFloatText(480, 200, `✅ 双喵复核通过！已写入老大验收清单`, "#facc15");
           broadcastBanner = { text: `✅ [${q.reqId}] ${q.title} 已通过测试部与双喵复核，写入董事长验收清单！`, timer: 300 };
           refreshUI(); return;
         }
         if (h.cPageDelta) { contractorPage = Math.max(0, contractorPage + h.cPageDelta); return; }
-        if (h.select2F) { active2FProjectId = h.select2F; contractorPage = 0; return; }
+        if (h.dPageDelta) { deptPage = Math.max(0, deptPage + h.dPageDelta); return; }
+        if (h.b1PageDelta) { b1Page = Math.max(0, b1Page + h.b1PageDelta); return; }
+        if (h.mPageDelta) { maintPage = Math.max(0, maintPage + h.mPageDelta); return; }
+        if (h.hofPageDelta) { hofPage = Math.max(0, hofPage + h.hofPageDelta); return; }
+        if (h.select2F) { active2FProjectId = h.select2F; contractorPage = 0; deptPage = 0; return; }
         if (h.coffeeParty) { treatFloorCoffee(); return; }
         if (h.entity) { selectedEntity = h.entity; renderInspector(); return; }
       }
@@ -1493,16 +1736,18 @@
       bugs: [], decisions: [], docs: [], qaQueue: [], acceptanceChecklist: [],
       dailyReports: [{ id: `dr-${id}`, date: new Date().toISOString().slice(0, 10), author: `${v} · 项目经理`, completed: ["完成立项与工作台初始化"], inProgress: ["拆解外包工单中"], tomorrowPlan: ["雇佣首批外包开工"], blockers: [], carbonQaNote: "碳喵质检：新项目路径围栏已就绪 🟢。", bossStatus: "unread" }]
     });
-    active2FProjectId = id; currentFloor = "2F"; refreshUI();
+    callHostTool("create_project", { projectId: id, title: v.slice(0, 18), objective: `${v} 核心 MVP 交付` });
+    active2FProjectId = id; currentFloor = "2F"; deptPage = 0; contractorPage = 0; refreshUI();
   };
   document.getElementById("btnMeeting").onclick = toggleMeeting;
   document.getElementById("btnHire").onclick = () => {
     const p = activeProjects().find((x) => x.id === active2FProjectId) || state.projects[0];
-    if (p) { hireHotfixContractor(p); currentFloor = p.phase === "maintenance" ? "1F" : "2F"; renderElevator(); }
+    if (!p) { showToast("请先立项一个项目再招外包！"); return; }
+    hireHotfixContractor(p); currentFloor = p.phase === "maintenance" ? "1F" : "2F"; renderElevator();
   };
   document.getElementById("dayModeSelect").onchange = (e) => { dayMode = e.target.value; };
-  document.getElementById("btnBroadcast").onclick = () => {
-    const msg = prompt("📢 输入董事长全楼广播内容：", "今日日报全部过目，大家辛苦了，咖啡零食管够！");
+  document.getElementById("btnBroadcast").onclick = async () => {
+    const msg = await showPromptDialog("输入董事长全楼广播内容：", "今日日报全部过目，大家辛苦了，咖啡零食管够！", "📢 全楼广播");
     if (msg && msg.trim()) { broadcastBanner = { text: `📢 董事长广播：${msg.trim()}`, timer: 340 }; }
   };
   document.getElementById("btnBonus").onclick = triggerGoldCoinRain;
@@ -1575,7 +1820,7 @@
     const roster = getMeetingRoster(p);
     const invited = roster.filter((m) => selectedAttendeeIds.has(m.id));
     if (invited.length === 0) {
-      alert("请至少拉 1 位成员进 3F 会议室！");
+      showToast("请至少拉 1 位成员进 3F 会议室！");
       return;
     }
 
@@ -1713,11 +1958,11 @@
   };
   document.getElementById("ahStartBtn").onclick = () => {
     const g = document.getElementById("ahGoalInput").value.trim();
-    if (!g) { alert("请先输入会议目标或要布置的任务！"); return; }
+    if (!g) { showToast("请先输入会议目标或要布置的任务！"); return; }
     runCustomMeetingSimulation(g);
   };
   document.getElementById("ahArchiveBtn").onclick = () => {
-    if (!lastMeetingSession || !lastMeetingSession.p) { alert("请先发起一次会议再归档纪要！"); return; }
+    if (!lastMeetingSession || !lastMeetingSession.p) { showToast("请先发起一次会议再归档纪要！"); return; }
     const { p, goalText } = lastMeetingSession;
     const minutesText = document.getElementById("ahMinutesText").value.trim();
     p.docs = p.docs || [];
@@ -1733,10 +1978,10 @@
     });
     callHostTool("publish_project_doc", { projectId: p.id, title: `会议纪要：${goalText.slice(0, 18)}`, category: "Minutes", summary: minutesText });
     spawnFloatText(480, 220, "🗂️ 会议纪要已归档至 2F 文控档案！", "#2dd4bf");
-    alert(`已将《会议纪要：${goalText.slice(0, 18)}》归档到【${p.title} → 🗂️ 文控档案】！`);
+    showToast(`已归档《会议纪要：${goalText.slice(0, 18)}》到【${p.title} → 🗂️ 文控档案】！`);
   };
   document.getElementById("ahDispatchBtn").onclick = () => {
-    if (!lastMeetingSession) { alert("请先拉人开始讨论，再点散会派活！"); return; }
+    if (!lastMeetingSession) { showToast("请先拉人开始讨论，再点散会派活！"); return; }
     const { id, p, goalText, consensus } = lastMeetingSession;
     const finalMinutes = document.getElementById("ahMinutesText").value.trim();
     const finalItems = collectEditedActionItems();
@@ -1810,10 +2055,10 @@
   };
 
   // === Hire New Project Lead (➕ 招主管) ===
-  document.getElementById("btnHireLead").onclick = () => {
+  document.getElementById("btnHireLead").onclick = async () => {
     const p = activeProjects().find((x) => x.id === active2FProjectId) || state.projects[0];
-    if (!p) return;
-    const roleZh = prompt("招聘新项目主管（输入职位名称，如：AI 算法主管 / 增长主管）：", "AI 算法主管");
+    if (!p) { showToast("请先立项一个项目再招聘主管！"); return; }
+    const roleZh = await showPromptDialog("招聘新项目主管（输入职位名称，如：AI 算法主管 / 增长主管）：", "AI 算法主管", "➕ 招聘新主管");
     if (!roleZh || !roleZh.trim()) return;
     const rName = roleZh.trim();
     const nid = `lead-${Date.now().toString(36).slice(-4)}`;
@@ -1824,6 +2069,7 @@
     });
     callHostTool("manage_department_roster", { projectId: p.id, action: "hire", departmentId: nid, roleZh: rName, icon: "🧑‍💼", rig: "rtx5090" });
     currentFloor = "2F";
+    deptPage = Math.max(0, Math.ceil(p.departments.length / 8) - 1);
     selectedEntity = { kind: "dept", projectId: p.id, deptId: nid };
     spawnFloatText(400, 180, `🎉 新主管 [${rName}] 已上岗！`, "#22c55e");
     refreshUI();

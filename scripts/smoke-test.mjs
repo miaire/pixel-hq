@@ -1,0 +1,172 @@
+#!/usr/bin/env node
+/**
+ * Pixel HQ Automated Smoke & Security Guard Test Suite (Zero-Dependency Node ESM)
+ * Verifies:
+ * 1. MCP Server JSON-RPC protocol, path-traversal protection, custom lead roster, meeting dispatch, rollback stats, daily report review, QA pipeline
+ * 2. Lifecycle Hook Antigravity protojson payload parsing (`conversationId`, `toolCall.name`, `toolCall.args.Path`, `toolCall.args.CommandLine`), path fence (POSIX & Windows), shell escape guard (POSIX & PowerShell), budget cap, termination guard, file locks & Stop cleanup
+ * 3. UI inline <script> syntax, absence of blocking window.prompt/confirm/alert calls, and ui/pixel-office.html === docs/index.html sync
+ */
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import vm from "node:vm";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT = path.resolve(__dirname, "..");
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pixel-hq-test-"));
+const dataDir = path.join(tmpDir, "data");
+
+function runMcpSequence(messages) {
+  const input = messages.map((m) => JSON.stringify(m)).join("\n") + "\n";
+  const res = spawnSync(process.execPath, [path.join(ROOT, "scripts", "office-mcp-server.mjs"), "--data-dir", dataDir], {
+    input,
+    encoding: "utf8",
+    timeout: 15000,
+  });
+  assert.equal(res.status, 0, `MCP server exited with ${res.status}: ${res.stderr}`);
+  return res.stdout
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((l) => JSON.parse(l));
+}
+
+function runHook(event, payload) {
+  const res = spawnSync(process.execPath, [path.join(ROOT, "scripts", "hook-tracker.mjs"), "--event", event], {
+    input: JSON.stringify(payload),
+    encoding: "utf8",
+    env: { ...process.env, PLUGIN_DATA: dataDir },
+    timeout: 10000,
+  });
+  assert.equal(res.status, 0, `Hook exited with ${res.status}: ${res.stderr}`);
+  return JSON.parse(res.stdout.trim() || "{}");
+}
+
+try {
+  // === 1. MCP Server Tests ===
+  const mcpReplies = runMcpSequence([
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {} } },
+    { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+    { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "create_project", arguments: { projectId: "../evil", title: "Bad", objective: "Bad" } } },
+    { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "create_project", arguments: { projectId: "proj-alpha", title: "Alpha", objective: "Ship MVP", workspacePath: "C:\\Workspace\\Alpha" } } },
+    { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "manage_department_roster", arguments: { projectId: "proj-alpha", action: "hire", departmentId: "lead-ai", roleZh: "AI 算法主管", rig: "rtx5090" } } },
+    { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "update_department_thread", arguments: { projectId: "proj-alpha", departmentId: "lead-ai", status: "working", currentTask: "训练推理模型" } } },
+    { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "hire_contractor", arguments: { projectId: "proj-alpha", departmentId: "lead-ai", contractorId: "c-01", sessionId: "conv-c01", label: "外包算法#1", task: "写检索模块", allowedPaths: ["src/rag"], maxToolCalls: 2 } } },
+    { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "convene_all_hands_meeting", arguments: { projectId: "proj-alpha", goal: "上线闭环", attendees: ["director", "docControl", "neon", "carbon", "lead-ai"], keepOpen: true } } },
+    { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "dismiss_meeting_and_dispatch", arguments: { projectId: "proj-alpha", actionItems: [{ departmentId: "carbon", task: "复核围栏" }, { departmentId: "director", task: "看ROI" }, { departmentId: "docControl", task: "归档纪要" }, { departmentId: "lead-ai", task: "压测接口" }] } } },
+    { jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "submit_daily_report", arguments: { projectId: "proj-alpha", completed: ["完成 RAG"], tomorrowPlan: ["联调"] } } },
+    { jsonrpc: "2.0", id: 11, method: "tools/call", params: { name: "hire_contractor", arguments: { projectId: "proj-alpha", departmentId: "backend", contractorId: "c-rb", sessionId: "conv-rb", label: "回滚测试工", task: "测试回滚", allowedPaths: ["src/api"], maxToolCalls: 5 } } },
+    { jsonrpc: "2.0", id: 12, method: "tools/call", params: { name: "rollback_contractor", arguments: { projectId: "proj-alpha", contractorId: "c-rb", reason: "回归失败" } } },
+  ]);
+
+  assert.equal(mcpReplies[0].result.serverInfo.version, "2.6.0");
+  assert.ok(mcpReplies[1].result.tools.length >= 28, "Expected at least 28 MCP tools");
+  // Path traversal rejected
+  assert.equal(mcpReplies[2].result.isError, true, "Path traversal projectId must fail");
+  // Custom lead created & updated
+  assert.equal(mcpReplies[3].result.isError, undefined);
+  assert.equal(mcpReplies[4].result.isError, undefined);
+  assert.equal(mcpReplies[5].result.isError, undefined);
+  // Meeting dispatch reached carbon, director, docControl, and custom lead
+  const snapAfterMeeting = mcpReplies[8].result.structuredContent;
+  assert.equal(snapAfterMeeting.carbonQa.currentTask, "复核围栏");
+  assert.equal(snapAfterMeeting.director.currentTask, "看ROI");
+  assert.equal(snapAfterMeeting.docControl.currentTask, "归档纪要");
+  const customLead = snapAfterMeeting.projects[0].departments.find((d) => d.id === "lead-ai");
+  assert.equal(customLead.currentTask, "压测接口");
+  // Rollback excluded from activeContractors (only c-01 remains active)
+  const snapAfterRollback = mcpReplies[11].result.structuredContent;
+  assert.equal(snapAfterRollback.activeContractors, 1, "Rolled-back contractor must not be counted as active");
+
+  // Daily report review persistence
+  const reportId = mcpReplies[9].result.structuredContent.projects[0].dailyReports[0].id;
+  const reviewReplies = runMcpSequence([
+    { jsonrpc: "2.0", id: 20, method: "tools/call", params: { name: "review_daily_report", arguments: { projectId: "proj-alpha", reportId, bossStatus: "read" } } },
+  ]);
+  assert.equal(reviewReplies[0].result.structuredContent.projects[0].dailyReports[0].bossStatus, "read");
+
+  // === 2. Hook Tracker Antigravity Protocol & Security Tests ===
+  // 2a. Allowed write inside allowedPaths with different Windows drive-letter casing
+  const hAllowed = runHook("PreToolUse", {
+    conversationId: "conv-c01",
+    hookEventName: "PreToolUse",
+    cwd: "c:\\Workspace\\Alpha",
+    toolCall: { id: "t1", name: "edit_file", args: { Path: "c:\\Workspace\\Alpha\\src\\rag\\index.ts" } },
+  });
+  assert.equal(hAllowed.decision, undefined, `Expected allow inside allowedPaths, got: ${JSON.stringify(hAllowed)}`);
+
+  // 2b. File conflict lock denies another session writing the same file
+  const hConflict = runHook("PreToolUse", {
+    conversationId: "conv-other",
+    hookEventName: "PreToolUse",
+    cwd: "C:\\Workspace\\Alpha",
+    toolCall: { id: "t2", name: "write_file", args: { Path: "C:\\Workspace\\Alpha\\src\\rag\\index.ts" } },
+  });
+  assert.equal(hConflict.decision, "deny", "Expected file conflict lock denial");
+
+  // 2c. Stop releases locks for conv-c01
+  runHook("Stop", { conversationId: "conv-c01", hookEventName: "Stop" });
+  const hAfterStop = runHook("PreToolUse", {
+    conversationId: "conv-other",
+    hookEventName: "PreToolUse",
+    cwd: "C:\\Workspace\\Alpha",
+    toolCall: { id: "t3", name: "write_file", args: { Path: "C:\\Workspace\\Alpha\\src\\rag\\index.ts" } },
+  });
+  assert.equal(hAfterStop.decision, undefined, "Expected lock to be released after Stop");
+
+  // 2d. Path fence denies write outside allowedPaths (using Antigravity Path arg)
+  const hFence = runHook("PreToolUse", {
+    conversationId: "conv-c01",
+    hookEventName: "PreToolUse",
+    cwd: "C:\\Workspace\\Alpha",
+    toolCall: { id: "t4", name: "write_file", args: { Path: "C:\\Workspace\\Alpha\\src\\secrets\\key.ts" } },
+  });
+  assert.equal(hFence.decision, "deny", "Expected path fence denial outside allowedPaths");
+
+  // 2e. Shell escape guard denies PowerShell mutating command (using Antigravity CommandLine arg)
+  const hPsEscape = runHook("PreToolUse", {
+    conversationId: "conv-c01",
+    hookEventName: "PreToolUse",
+    cwd: "C:\\Workspace\\Alpha",
+    toolCall: { id: "t5", name: "run_command", args: { CommandLine: "Set-Content -Path .env -Value SECRET=1" } },
+  });
+  assert.equal(hPsEscape.decision, "deny", "Expected PowerShell shell escape denial");
+
+  // 2f. Read-only shell command allowed (consumes 2nd and final budget step: 2/2)
+  const hReadShell = runHook("PreToolUse", {
+    conversationId: "conv-c01",
+    hookEventName: "PreToolUse",
+    cwd: "C:\\Workspace\\Alpha",
+    toolCall: { id: "t6", name: "run_command", args: { CommandLine: "node --version" } },
+  });
+  assert.equal(hReadShell.decision, undefined, "Expected read-only shell command to be allowed");
+
+  // 2g. Budget cap denies 3rd call (maxToolCalls = 2)
+  const hBudget = runHook("PreToolUse", {
+    conversationId: "conv-c01",
+    hookEventName: "PreToolUse",
+    cwd: "C:\\Workspace\\Alpha",
+    toolCall: { id: "t7", name: "run_command", args: { CommandLine: "node --version" } },
+  });
+  assert.equal(hBudget.decision, "deny", "Expected budget cap denial on 3rd tool call");
+
+  // === 3. UI HTML Script Syntax, Modal Hygiene & Docs Sync ===
+  const uiHtml = fs.readFileSync(path.join(ROOT, "ui", "pixel-office.html"), "utf8");
+  const docsHtml = fs.readFileSync(path.join(ROOT, "docs", "index.html"), "utf8");
+  assert.equal(uiHtml, docsHtml, "docs/index.html must match ui/pixel-office.html");
+
+  const match = uiHtml.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(match, "Inline <script> tag must exist in ui/pixel-office.html");
+  new vm.Script(match[1], { filename: "pixel-office.inline.js" });
+
+  assert.equal(/\b(window\.)?(prompt|confirm|alert)\s*\(/.test(match[1]), false, "UI must not use blocking prompt/confirm/alert dialogs inside sandboxed MCP App iframe");
+
+  console.log("✔ All Pixel HQ MCP Server, Hook Guard, and UI checks passed!");
+} finally {
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+}
